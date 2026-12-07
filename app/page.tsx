@@ -137,8 +137,20 @@ export default function Home() {
     const sb = getSupabase();
     if (!sb) { setLoading(false); setToast("Supabase is not configured. Device changes are disabled until the backend is connected."); return; }
     if (sb) {
+      const { data: { user }, error: authError } = await sb.auth.getUser();
+      if (authError || !user) { setToast("Your session has expired. Sign in again before adding a device."); setLoading(false); return; }
+      const { data: membership, error: membershipError } = await sb.from("organization_members").select("role").eq("user_id", user.id).maybeSingle();
+      if (membershipError || !membership || !["admin", "operator"].includes(membership.role)) {
+        setToast(`Device creation is restricted to workspace admins/operators. Signed in as ${user.email || "an unverified account"}; this account is not provisioned in NetPulse. Sign in with the workspace admin account or ask an admin to add this user.`);
+        setLoading(false); return;
+      }
       const { data, error } = await sb.from("devices").insert({ name: newDevice.name.trim(), host, target_type: newDevice.target_type, check_type: newDevice.check_type, location_id: newDevice.location_id || null, category: newDevice.category || "Other", interval_seconds: newDevice.interval_seconds, enabled: true }).select("id,name,host,target_type,check_type,location_id,enabled,interval_seconds,category,agent_id,current_status,current_latency_ms,current_packet_loss,last_checked_at").single();
-      if (error) { setToast(error.message); setLoading(false); return; }
+      if (error) {
+        const message = error.code === "42501" || /row-level security/i.test(error.message)
+          ? "Supabase blocked this insert under row-level security. Confirm you are signed in with the NetPulse workspace admin/operator account, then refresh. Your device was not created."
+          : error.message;
+        setToast(message); setLoading(false); return;
+      }
       if (data) setDevices(prev => [...prev, { id: data.id, name: data.name, host: data.host, target_type: data.target_type, check_type: data.check_type || newDevice.check_type, location_id: data.location_id, enabled: data.enabled, interval_seconds: data.interval_seconds, category: data.category || "Other", agent_id: data.agent_id, status: "unknown", latency_ms: null, packet_loss: 100, last_checked_at: null }]);
     } else {
       setDevices(prev => [...prev, { ...newDevice, id: `demo-${Date.now()}`, name: newDevice.name.trim(), host, enabled: true, status: "unknown", latency_ms: null, packet_loss: 100, last_checked_at: null }]);
