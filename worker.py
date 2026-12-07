@@ -90,8 +90,10 @@ def validate_public_target(host: str) -> str:
             raise ValueError("Public hostname resolves to a non-public address.")
     return host
 
-def ping(host: str, attempts: int = ATTEMPTS, timeout: int = TIMEOUT) -> dict[str, Any]:
+def ping(host: str, attempts: int | None = None, timeout: int | None = None) -> dict[str, Any]:
     """Probe with icmplib's unprivileged ICMP datagram sockets (no system ping binary)."""
+    attempts = ATTEMPTS if attempts is None else max(1, min(5, attempts))
+    timeout = TIMEOUT if timeout is None else max(1, min(5, timeout))
     host = validate_public_target(host)
     # Pin hostname checks to a freshly resolved, verified public IP to avoid a
     # second DNS lookup inside the ICMP library changing the destination.
@@ -360,10 +362,23 @@ async def process_public_jobs():
         await sb_request("PATCH", "ping_jobs", params={"id": f"eq.{job['id']}"}, body={"status": "complete", "completed_at": checked})
         await update_incident_state(device["id"], result["success"], checked)
 
+async def refresh_workspace_probe_settings() -> None:
+    """Apply the persisted organization probe defaults to public worker checks."""
+    global ATTEMPTS, TIMEOUT
+    rows = await sb_request(
+        "GET", "organization_settings",
+        params={"select": "ping_attempts,ping_timeout_seconds", "order": "created_at.asc", "limit": "1"},
+    )
+    if rows:
+        ATTEMPTS = max(1, min(5, int(rows[0].get("ping_attempts") or 3)))
+        TIMEOUT = max(1, min(5, int(rows[0].get("ping_timeout_seconds") or 2)))
+
+
 async def check_due_devices():
     global last_scheduler_run
     while True:
         try:
+            await refresh_workspace_probe_settings()
             await process_public_jobs()
             rows = await sb_request("GET", "devices", params={"select": "id,host,check_type,enabled,target_type,interval_seconds,last_checked_at", "enabled": "eq.true", "target_type": "eq.public"})
             now = datetime.now(timezone.utc)
