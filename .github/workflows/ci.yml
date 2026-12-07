@@ -5,6 +5,7 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -39,7 +40,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
-      - run: npm install
+      - name: Resolve and install locked dependency tree
+        run: |
+          npm install --package-lock-only --ignore-scripts
+          npm ci
       - run: npm run typecheck
       - run: npm run build
         env:
