@@ -63,6 +63,7 @@ export default function Home() {
     if (!sb) { setAuthReady(true); return; }
     setIsDemo(false);
     let alive = true;
+    let refreshTimer: ReturnType<typeof setInterval> | undefined;
     (async () => {
       const { data: { session } } = await sb.auth.getSession();
       if (!alive) return;
@@ -80,8 +81,21 @@ export default function Home() {
       const { data: agentRows, error: agentError } = await sb.from("monitoring_agents").select("id,name,location_id,status,last_seen_at,version").order("name");
       if (alive && !agentError && agentRows) setAgents(agentRows);
       if (alive && (le || error || trendError || incidentError || agentError)) setToast("Connected to Supabase, but some monitoring data could not be loaded. Check schema and RLS.");
+      refreshTimer = setInterval(async () => {
+        const [deviceRefresh, incidentRefresh, trendRefresh, agentRefresh] = await Promise.all([
+          sb.from("devices").select("id,name,host,target_type,check_type,location_id,enabled,interval_seconds,category,agent_id,current_status,current_latency_ms,current_packet_loss,last_checked_at").order("name"),
+          sb.from("incidents").select("id,device_id,title,severity,status,started_at,resolved_at,acknowledged_at,acknowledged_by").order("started_at", { ascending: false }).limit(50),
+          sb.from("ping_results").select("checked_at,latency_ms,packet_loss,success").order("checked_at", { ascending: false }).limit(24),
+          sb.from("monitoring_agents").select("id,name,location_id,status,last_seen_at,version").order("name")
+        ]);
+        if (!alive) return;
+        if (!deviceRefresh.error && deviceRefresh.data) setDevices(deviceRefresh.data.map((d: any) => ({ id: d.id, name: d.name, host: d.host, target_type: d.target_type, check_type: d.check_type || "ping", location_id: d.location_id, enabled: d.enabled, interval_seconds: d.interval_seconds, category: d.category || "Other", agent_id: d.agent_id, status: d.enabled ? (d.current_status || "unknown") : "maintenance", latency_ms: d.current_latency_ms, packet_loss: d.current_packet_loss ?? 100, last_checked_at: d.last_checked_at })));
+        if (!incidentRefresh.error && incidentRefresh.data) setIncidents(incidentRefresh.data as Incident[]);
+        if (!trendRefresh.error && trendRefresh.data) setHistoryPoints(trendRefresh.data.slice().reverse().map((r: any) => ({ time: new Date(r.checked_at).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"}), latency: r.success ? Number(r.latency_ms) : null, loss: r.packet_loss })));
+        if (!agentRefresh.error && agentRefresh.data) setAgents(agentRefresh.data);
+      }, 15000);
     })();
-    return () => { alive = false; };
+    return () => { alive = false; if (refreshTimer) clearInterval(refreshTimer); };
   }, []);
 
   const counts = useMemo(() => ({
