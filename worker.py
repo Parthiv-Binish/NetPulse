@@ -43,7 +43,7 @@ class AgentResult(BaseModel):
     device_id: str
     job_id: str | None = None
     success: bool
-    latency_ms: float | None = None
+    latency_ms: float | None = Field(default=None, ge=0)
     packet_loss: int = Field(ge=0, le=100)
     error: str | None = None
     checked_at: datetime | None = None
@@ -183,6 +183,21 @@ async def agent_tasks(agent_id: str, authorization: str | None = Header(default=
 @app.post("/api/agent-results")
 async def agent_results(result: AgentResult, authorization: str | None = Header(default=None)):
     await authorize_agent(result.agent_id, authorization)
+    # A valid agent token must never let an agent submit telemetry for another
+    # agent's device (or for a public/disabled device).
+    assigned = await sb_request(
+        "GET", "devices",
+        params={
+            "select": "id",
+            "id": f"eq.{result.device_id}",
+            "agent_id": f"eq.{result.agent_id}",
+            "target_type": "eq.private",
+            "enabled": "eq.true",
+            "limit": "1",
+        },
+    )
+    if not assigned:
+        raise HTTPException(status_code=403, detail="Device is not assigned to this active agent.")
     checked_at = (result.checked_at or datetime.now(timezone.utc)).isoformat()
     payload = {"device_id": result.device_id, "checked_at": checked_at, "success": result.success, "latency_ms": result.latency_ms, "packet_loss": result.packet_loss, "error": result.error, "source": "agent", "agent_id": result.agent_id}
     await sb_request("POST", "ping_results", body=payload)
