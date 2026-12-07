@@ -282,12 +282,12 @@ async def update_incident_state(device_id: str, success: bool, checked_at: str):
             )
             await notify_event("recovered", device_id, "Target reachable again", checked_at)
         return
-    # Require two consecutive failed checks before opening an incident to reduce alert flapping.
+    # Require three consecutive failed checks, matching the project's incident threshold.
     recent = await sb_request(
         "GET", "ping_results",
-        params={"select": "success", "device_id": f"eq.{device_id}", "order": "checked_at.desc", "limit": "2"},
+        params={"select": "success", "device_id": f"eq.{device_id}", "order": "checked_at.desc", "limit": "3"},
     )
-    consecutive_failures = len(recent or []) >= 2 and all(row.get("success") is False for row in recent[:2])
+    consecutive_failures = len(recent or []) >= 3 and all(row.get("success") is False for row in recent[:3])
     if consecutive_failures and not active:
         await sb_request(
             "POST", "incidents",
