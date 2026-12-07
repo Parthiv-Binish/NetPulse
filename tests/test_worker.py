@@ -68,5 +68,29 @@ class AgentResultValidationTests(unittest.TestCase):
         self.assertEqual(result.latency_ms, 12.5)
 
 
+class MultiProtocolCheckTests(unittest.TestCase):
+    def test_unknown_protocol_is_rejected(self):
+        result = worker.check_target("smtp", "mail.example.com")
+        self.assertFalse(result["success"])
+        self.assertIn("Check type", result["error"])
+
+    def test_http_rejects_non_http_scheme(self):
+        result = worker.check_target("http", "file:///etc/passwd")
+        self.assertFalse(result["success"])
+        self.assertIn("HTTP target", result["error"])
+
+    def test_tcp_rejects_invalid_port(self):
+        result = worker.check_target("tcp", "1.1.1.1:70000")
+        self.assertFalse(result["success"])
+        self.assertIn("port", result["error"])
+
+    @patch("worker.socket.getaddrinfo")
+    def test_dns_lookup_success(self, mocked_lookup):
+        mocked_lookup.return_value = [(None, None, None, None, ("1.1.1.1", 0))]
+        result = worker.check_target("dns", "1.1.1.1")
+        self.assertTrue(result["success"])
+        self.assertEqual(result["packet_loss"], 0)
+
+
 if __name__ == "__main__":
     unittest.main()
