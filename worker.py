@@ -291,9 +291,9 @@ async def update_incident_state(device_id: str, success: bool, checked_at: str):
     if consecutive_failures and not active:
         await sb_request(
             "POST", "incidents",
-            body={"device_id": device_id, "title": "Ping target unreachable", "severity": "critical", "status": "open", "started_at": checked_at},
+            body={"device_id": device_id, "title": "Monitor check failed", "severity": "critical", "status": "open", "started_at": checked_at},
         )
-        await notify_event("incident_opened", device_id, "Ping target unreachable", checked_at)
+        await notify_event("incident_opened", device_id, "Monitor check failed", checked_at)
 
 async def process_public_jobs():
     jobs = await sb_request("GET", "ping_jobs", params={"select": "id,device_id", "status": "eq.queued", "order": "created_at.asc", "limit": "100"})
