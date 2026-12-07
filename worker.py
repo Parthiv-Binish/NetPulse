@@ -13,6 +13,7 @@ import re
 import socket
 import time
 import hmac
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import urlparse
@@ -22,7 +23,6 @@ from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
 from icmplib import ping as icmp_ping
 
-app = FastAPI(title="NetPulse Worker", version="0.1.0")
 SUPABASE_URL = os.getenv("SUPABASE_URL", "").rstrip("/")
 SERVICE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "")
 WORKER_TOKEN = os.getenv("WORKER_TOKEN", "")
@@ -33,6 +33,24 @@ TIMEOUT = max(1, min(5, int(os.getenv("PING_TIMEOUT_SECONDS", "2"))))
 PORT = int(os.getenv("PORT", "10000"))
 scheduler_task: asyncio.Task | None = None
 last_scheduler_run: str | None = None
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    global scheduler_task
+    if SUPABASE_URL and SERVICE_KEY:
+        scheduler_task = asyncio.create_task(check_due_devices())
+    try:
+        yield
+    finally:
+        if scheduler_task:
+            scheduler_task.cancel()
+            try:
+                await scheduler_task
+            except asyncio.CancelledError:
+                pass
+            scheduler_task = None
+
+app = FastAPI(title="NetPulse Worker", version="0.1.0", lifespan=lifespan)
 
 class PingRequest(BaseModel):
     host: str = Field(min_length=1, max_length=253)
@@ -342,16 +360,6 @@ async def check_due_devices():
             print(f"NetPulse scheduler error: {type(exc).__name__}: {exc}")
         await asyncio.sleep(INTERVAL)
 
-@app.on_event("startup")
-async def startup():
-    global scheduler_task
-    if SUPABASE_URL and SERVICE_KEY:
-        scheduler_task = asyncio.create_task(check_due_devices())
-
-@app.on_event("shutdown")
-async def shutdown():
-    if scheduler_task:
-        scheduler_task.cancel()
 
 if __name__ == "__main__":
     import uvicorn
