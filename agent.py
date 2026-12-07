@@ -49,6 +49,39 @@ def do_ping(host: str) -> dict:
     success = proc.returncode == 0 and avg is not None
     return {"success": success, "latency_ms": float(avg.group(1)) if success else None, "packet_loss": int(round(float(loss.group(1)))) if loss else (0 if success else 100), "error": None if success else "No ICMP echo reply"}
 
+def do_check(check_type: str, target: str) -> dict:
+    """Run a protocol check from the agent's authorized private network."""
+    started = time.perf_counter()
+    try:
+        kind = (check_type or "ping").lower()
+        if kind == "ping":
+            return do_ping(target)
+        if kind == "dns":
+            host = validate_private_target(target)
+            socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+        elif kind == "tcp":
+            if target.count(":") != 1:
+                raise ValueError("TCP target must be hostname:port.")
+            host, raw_port = target.rsplit(":", 1)
+            port = int(raw_port)
+            if not 1 <= port <= 65535:
+                raise ValueError("TCP port must be between 1 and 65535.")
+            host = validate_private_target(host)
+            with socket.create_connection((host, port), timeout=3):
+                pass
+        elif kind == "http":
+            parsed = urlparse(target)
+            if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password:
+                raise ValueError("HTTP target must be a valid http:// or https:// URL.")
+            validate_private_target(parsed.hostname)
+            response = httpx.get(target, timeout=3, follow_redirects=False)
+            response.raise_for_status()
+        else:
+            raise ValueError("Check type must be ping, http, tcp, or dns.")
+        return {"success": True, "latency_ms": round((time.perf_counter()-started)*1000, 2), "packet_loss": 0, "error": None}
+    except Exception as exc:
+        return {"success": False, "latency_ms": None, "packet_loss": 100, "error": str(exc)[:180]}
+
 def main():
     if not API_URL or not AGENT_ID or not AGENT_TOKEN:
         raise SystemExit("Set NETPULSE_API_URL, NETPULSE_AGENT_ID, and NETPULSE_AGENT_TOKEN.")
@@ -66,7 +99,7 @@ def main():
                     response.raise_for_status()
                     for task in response.json().get("tasks", []):
                         try:
-                            result = do_ping(task["host"])
+                            result = do_check(task.get("check_type") or "ping", task["host"])
                         except (ValueError, socket.gaierror) as exc:
                             result = {"success": False, "latency_ms": None, "packet_loss": 100, "error": str(exc)}
                         client.post(f"{API_URL}/api/agent-results", headers=headers, json={"agent_id": AGENT_ID, "device_id": task["device_id"], "job_id": task.get("job_id"), **result, "checked_at": datetime.now(timezone.utc).isoformat()}).raise_for_status()
