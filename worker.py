@@ -210,7 +210,7 @@ async def agent_tasks(agent_id: str, authorization: str | None = Header(default=
                 pass
         job_id = pending_by_device.get(device["id"])
         if due or job_id:
-            task = {"device_id": device["id"], "host": device["host"]}
+            task = {"device_id": device["id"], "host": device["host"], "check_type": device.get("check_type") or "ping"}
             if job_id:
                 task["job_id"] = job_id
             tasks.append(task)
