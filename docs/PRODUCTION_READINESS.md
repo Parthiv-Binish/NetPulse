@@ -22,7 +22,8 @@ The application is deployed and the database security posture has been materiall
 ## Outstanding findings
 
 - Supabase Security Advisor still reports leaked-password protection disabled. Enable this in Auth settings and rerun the advisor.
-- Performance advisor reports unindexed foreign keys and duplicate permissive SELECT policy paths. These are optimization warnings, not current security errors; review before scaling.
+- Follow-up migration `006_policy_and_foreign_key_optimization` split read/write policies and added indexes for the previously unindexed foreign keys. The latest performance advisor no longer reports those two categories; it still reports indexes as unused because the production dataset has not exercised them yet.
+- GitHub Actions returned no workflow-run record for the latest commits, so CI execution is not independently confirmed. Check repository Actions settings and enable workflows if disabled.
 - Full external penetration testing has not been performed.
 - End-to-end private LAN agent, protocol coverage, webhook delivery, backup restoration, and incident recovery have not been demonstrated in a controlled production-like test.
 - Render currently reports a free plan. This is not an appropriate uptime guarantee for a business-critical monitoring service.
