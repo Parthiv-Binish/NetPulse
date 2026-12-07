@@ -3,6 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import worker
+from pydantic import ValidationError
 
 
 class PublicTargetValidationTests(unittest.TestCase):
@@ -43,6 +44,28 @@ class IcmpResultTests(unittest.TestCase):
         self.assertFalse(result["success"])
         self.assertIsNone(result["latency_ms"])
         self.assertEqual(result["packet_loss"], 100)
+
+
+class AgentResultValidationTests(unittest.TestCase):
+    def test_negative_latency_is_rejected(self):
+        with self.assertRaises(ValidationError):
+            worker.AgentResult(
+                agent_id="agent-1",
+                device_id="device-1",
+                success=True,
+                latency_ms=-1,
+                packet_loss=0,
+            )
+
+    def test_nonnegative_latency_is_accepted(self):
+        result = worker.AgentResult(
+            agent_id="agent-1",
+            device_id="device-1",
+            success=True,
+            latency_ms=12.5,
+            packet_loss=0,
+        )
+        self.assertEqual(result.latency_ms, 12.5)
 
 
 if __name__ == "__main__":
