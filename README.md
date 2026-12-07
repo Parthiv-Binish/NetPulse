@@ -1,13 +1,13 @@
 # NetPulse
 
-NetPulse is a single-organization, ICMP-first network availability monitor for public targets and private LAN devices. The application is designed for environments with flexible location trees such as hospital → building → floor → department → room.
+NetPulse is a single-organization, multi-protocol network availability monitor for public targets and private LAN devices. The application is designed for environments with flexible location trees such as hospital → building → floor → department → room.
 
 ## Stack
 
 - **Web:** Next.js App Router, TypeScript, Tailwind CSS; deploy on Vercel.
 - **Data and auth:** Supabase PostgreSQL, Auth, and Row Level Security.
-- **Public checks:** Python worker service using `icmplib`; deploy on an always-on worker host.
-- **Private checks:** Python agent deployed inside the target LAN. It makes outbound HTTPS requests only.
+- **Public checks:** Python worker service supporting HTTP/HTTPS, TCP port, DNS resolution, and ICMP probes; deploy on an always-on worker host.
+- **Private checks:** Python agent deployed inside the target LAN. It supports the same four probe types and makes outbound HTTPS requests only.
 - **Tests:** Python unittest for target validation and ping parsing.
 
 ## Repository layout
@@ -25,7 +25,7 @@ NetPulse is a single-organization, ICMP-first network availability monitor for p
 2. Copy `.env.example` to `.env.local` and configure Supabase values.
 3. Install dependencies: `npm install`.
 4. Run the web app: `npm run dev`.
-5. Apply migrations in order (`001_initial_schema.sql`, `002_security_and_dynamic_setup.sql`, then `003_operational_hardening.sql`) to a **dedicated NetPulse Supabase project** using the Supabase SQL editor or CLI.
+5. Apply migrations in order (`001_initial_schema.sql` through `004_multi_protocol_checks.sql`) to a **dedicated NetPulse Supabase project** using the Supabase SQL editor or CLI.
 6. For the public worker, install `requirements.txt` and set its required environment variables.
 7. For a private LAN, install the agent on a machine that can route to the monitored subnets and configure its agent token.
 
@@ -62,7 +62,7 @@ NetPulse does not seed sample inventory or hardcoded master data. A fresh instal
 - Never put a Supabase service-role key or agent token in browser code.
 - Review the migration and adapt access policies to the organization’s operational requirements before production use.
 - Use an always-on worker for reliable scheduling. Free web-service plans may sleep and are not appropriate for continuous monitoring.
-- V1 records ICMP reachability, latency, and packet loss. It does not claim application health, SNMP monitoring, or medical-device safety.
+- HTTP checks validate an HTTP response (status below 400), TCP checks validate connection establishment, DNS checks validate name resolution, and ICMP checks validate echo reachability. Check latency includes connection/setup time; it is not a pure network RTT. The product does not claim SNMP monitoring or medical-device safety.
 
 ## Tests
 
@@ -78,7 +78,7 @@ python -m unittest discover -s tests -v
 4. Install `agent.py` inside each private network that needs monitoring. Allow outbound HTTPS to the configured API and ICMP from the agent to authorized targets.
 5. Test a known reachable target, a blocked-ICMP target, agent disconnect, and recovery before enabling notifications.
 
-The schema migrations 001–002 are provisioned in the NetPulse Supabase project. Apply migration 003 before deploying the hardening branch. Production rollout still requires confirming server-side secrets, adding the first trusted Auth user to `organization_members`, disabling public sign-ups, connecting the Vercel frontend, and testing from the actual target networks.
+The NetPulse Supabase project has migrations 001–003 provisioned; migration 004 adds the `check_type` column and is applied to the connected project. Confirm the migration history and schema when cloning to another Supabase project. Production onboarding still requires adding the first trusted Auth user to `organization_members`, disabling public sign-ups for a single-organization deployment, and enrolling any private-network agents.
 
 
 ## Private agent enrollment
@@ -94,9 +94,9 @@ The schema migrations 001–002 are provisioned in the NetPulse Supabase project
 
 - The public worker now uses `icmplib` with unprivileged ICMP sockets instead of depending on an operating-system `ping` executable. Some hosts or containers still restrict ICMP datagram sockets; verify a known reachable target in the deployed environment.
 - The worker health endpoint reports `database_configured`, `scheduler_enabled`, and `last_scheduler_run`. An HTTP 200 only means the API process is responsive; it does not guarantee the scheduler or target network is healthy.
-- An incident is opened after two consecutive failed ICMP results to reduce transient-loss noise. Recovery resolves both open and acknowledged incidents. ICMP alone cannot prove that an application or service is healthy.
+- An incident is opened after three consecutive failed probe results, matching the project brief. The first and second failures alone do not open an incident. Recovery resolves both open and acknowledged incidents. ICMP alone cannot prove that an application or service is healthy.
 - Incident acknowledgement is persisted and incident status changes are recorded in `audit_log` after migration 003.
 - The overview chart shows recent persisted fleet ping results, not synthetic data. The availability percentage on the overview is a current-state snapshot, not a time-weighted SLA.
 - Migration 003 creates a unique index allowing at most one open/acknowledged incident per device. Review existing incident rows before applying it if migrating a non-empty environment.
 - CI runs Python unit tests, TypeScript checks, and a Next.js production build. Passing CI is necessary but not a substitute for staging checks, ICMP capability checks, database migration review, and end-to-end testing.
-- Generic HTTPS JSON webhook alerts are supported through `ALERT_WEBHOOK_URL`; email/SMS-specific delivery, SNMP polling, service-level HTTP/TCP checks, multi-tenant isolation, and HA scheduler leasing are not implemented by this ICMP-first V1. Webhook delivery must be configured and verified separately.
+- Generic HTTPS JSON webhook alerts are supported through `ALERT_WEBHOOK_URL`; email/SMS-specific delivery, SNMP polling, multi-tenant isolation, and HA scheduler leasing are not implemented. Configure and verify webhook delivery separately. Webhook delivery must be configured and verified separately.
