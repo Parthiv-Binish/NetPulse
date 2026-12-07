@@ -111,6 +111,42 @@ def ping(host: str, attempts: int = ATTEMPTS, timeout: int = TIMEOUT) -> dict[st
         "error": None if success else "No ICMP echo reply",
     }
 
+def check_target(check_type: str, target: str) -> dict[str, Any]:
+    """Run one explicitly selected public check with SSRF-safe target validation."""
+    started = time.perf_counter()
+    try:
+        kind = (check_type or "ping").lower()
+        if kind == "ping":
+            return ping(target)
+        if kind == "dns":
+            host = validate_public_target(target)
+            socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+        elif kind == "tcp":
+            raw = target.strip()
+            if raw.count(":") != 1:
+                raise ValueError("TCP target must be hostname:port.")
+            host, raw_port = raw.rsplit(":", 1)
+            port = int(raw_port)
+            if not 1 <= port <= 65535:
+                raise ValueError("TCP port must be between 1 and 65535.")
+            host = validate_public_target(host)
+            with socket.create_connection((host, port), timeout=TIMEOUT):
+                pass
+        elif kind == "http":
+            parsed = urlparse(target)
+            if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password:
+                raise ValueError("HTTP target must be a valid http:// or https:// URL.")
+            validate_public_target(parsed.hostname)
+            with httpx.Client(timeout=TIMEOUT, follow_redirects=False) as client:
+                response = client.get(target)
+                if response.status_code >= 400:
+                    raise RuntimeError(f"HTTP {response.status_code}")
+        else:
+            raise ValueError("Check type must be ping, http, tcp, or dns.")
+        return {"success": True, "latency_ms": round((time.perf_counter()-started)*1000, 2), "packet_loss": 0, "error": None}
+    except Exception as exc:
+        return {"success": False, "latency_ms": None, "packet_loss": 100, "error": str(exc)[:180]}
+
 async def sb_request(method: str, table: str, *, params: dict[str, str] | None = None, body: Any = None) -> Any:
     if not SUPABASE_URL or not SERVICE_KEY:
         raise RuntimeError("SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are required.")
@@ -159,7 +195,7 @@ async def agent_tasks(agent_id: str, authorization: str | None = Header(default=
     await authorize_agent(agent_id, authorization)
     now = datetime.now(timezone.utc)
     await sb_request("PATCH", "monitoring_agents", params={"id": f"eq.{agent_id}"}, body={"status": "online", "last_seen_at": now.isoformat()})
-    rows = await sb_request("GET", "devices", params={"select": "id,host,interval_seconds,last_checked_at", "agent_id": f"eq.{agent_id}", "target_type": "eq.private", "enabled": "eq.true"})
+    rows = await sb_request("GET", "devices", params={"select": "id,host,check_type,interval_seconds,last_checked_at", "agent_id": f"eq.{agent_id}", "target_type": "eq.private", "enabled": "eq.true"})
     pending = await sb_request("GET", "ping_jobs", params={"select": "id,device_id", "status": "eq.queued", "order": "created_at.asc", "limit": "100"})
     pending_by_device: dict[str, str] = {row["device_id"]: row["id"] for row in (pending or [])}
     tasks = []
@@ -262,13 +298,13 @@ async def update_incident_state(device_id: str, success: bool, checked_at: str):
 async def process_public_jobs():
     jobs = await sb_request("GET", "ping_jobs", params={"select": "id,device_id", "status": "eq.queued", "order": "created_at.asc", "limit": "100"})
     for job in jobs or []:
-        rows = await sb_request("GET", "devices", params={"select": "id,host,enabled,target_type", "id": f"eq.{job['device_id']}", "limit": "1"})
+        rows = await sb_request("GET", "devices", params={"select": "id,host,check_type,enabled,target_type", "id": f"eq.{job['device_id']}", "limit": "1"})
         if not rows or not rows[0].get("enabled") or rows[0].get("target_type") != "public":
             continue
         device = rows[0]
         await sb_request("PATCH", "ping_jobs", params={"id": f"eq.{job['id']}", "status": "eq.queued"}, body={"status": "running", "claimed_at": datetime.now(timezone.utc).isoformat()})
         try:
-            result = await asyncio.to_thread(ping, device["host"])
+            result = await asyncio.to_thread(check_target, device.get("check_type") or "ping", device["host"])
         except ValueError as exc:
             result = {"success": False, "latency_ms": None, "packet_loss": 100, "error": str(exc)}
         checked = datetime.now(timezone.utc).isoformat()
@@ -282,7 +318,7 @@ async def check_due_devices():
     while True:
         try:
             await process_public_jobs()
-            rows = await sb_request("GET", "devices", params={"select": "id,host,enabled,target_type,interval_seconds,last_checked_at", "enabled": "eq.true", "target_type": "eq.public"})
+            rows = await sb_request("GET", "devices", params={"select": "id,host,check_type,enabled,target_type,interval_seconds,last_checked_at", "enabled": "eq.true", "target_type": "eq.public"})
             now = datetime.now(timezone.utc)
             for device in rows or []:
                 last = device.get("last_checked_at")
@@ -294,7 +330,7 @@ async def check_due_devices():
                     except (ValueError, TypeError):
                         pass
                 try:
-                    result = await asyncio.to_thread(ping, device["host"])
+                    result = await asyncio.to_thread(check_target, device.get("check_type") or "ping", device["host"])
                 except ValueError as exc:
                     result = {"success": False, "latency_ms": None, "packet_loss": 100, "error": str(exc)}
                 checked = datetime.now(timezone.utc).isoformat()
