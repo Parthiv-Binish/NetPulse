@@ -1,6 +1,6 @@
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import worker
 from pydantic import ValidationError
@@ -142,6 +142,35 @@ class DnsCheckTests(unittest.TestCase):
         result = worker.check_target("dns", "1.1.1.1")
         self.assertFalse(result["success"])
         self.assertIn("name resolution failed", result["error"])
+
+
+
+
+class MaintenanceWindowTests(unittest.IsolatedAsyncioTestCase):
+    @patch("worker.sb_request", new_callable=AsyncMock)
+    async def test_device_or_location_window_is_active(self, request):
+        request.side_effect = [
+            [{"location_id": "location-1"}],
+            [{"id": "window-1"}],
+        ]
+        active = await worker.is_in_maintenance(
+            "device-1", "2026-12-08T10:00:00+00:00"
+        )
+        self.assertTrue(active)
+        self.assertEqual(request.await_count, 2)
+        self.assertIn("device_id.eq.device-1,location_id.eq.location-1",
+                      request.await_args_list[1].kwargs["params"]["or"])
+
+    @patch("worker.sb_request", new_callable=AsyncMock)
+    async def test_no_active_window_returns_false(self, request):
+        request.side_effect = [
+            [{"location_id": None}],
+            [],
+        ]
+        active = await worker.is_in_maintenance(
+            "device-1", "2026-12-08T10:00:00+00:00"
+        )
+        self.assertFalse(active)
 
 
 if __name__ == "__main__":
