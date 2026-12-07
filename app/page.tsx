@@ -57,6 +57,11 @@ export default function Home() {
   const [newDevice, setNewDevice] = useState({ name: "", host: "", target_type: "public" as TargetType, check_type: "ping" as "ping" | "http" | "tcp" | "dns", location_id: "", category: "", interval_seconds: 60 });
   const [newLocation, setNewLocation] = useState({ name: "", type: "other", parent_id: "" });
   const [historyDevice, setHistoryDevice] = useState<Device | null>(null);
+  const [orgSettings, setOrgSettings] = useState({ id: "", name: "My Organization", timezone: "UTC", default_interval_seconds: 60, ping_attempts: 3, ping_timeout_seconds: 2, history_retention_days: 30 });
+  const [maintenanceRows, setMaintenanceRows] = useState<any[]>([]);
+  const [newMaintenance, setNewMaintenance] = useState({ name: "", starts_at: "", ends_at: "", device_id: "", location_id: "" });
+  const [maintenanceBusy, setMaintenanceBusy] = useState(false);
+
 
   useEffect(() => {
     const sb = getSupabase();
@@ -71,6 +76,13 @@ export default function Home() {
       setUserEmail(session?.user.email || "");
       if (!session) return;
       const { data: locs, error: le } = await sb.from("locations").select("id,name,location_type,parent_id,description").order("name");
+      const [{ data: settingRows }, { data: windows }] = await Promise.all([
+        sb.from("organization_settings").select("id,name,timezone,default_interval_seconds,ping_attempts,ping_timeout_seconds,history_retention_days").order("created_at").limit(1),
+        sb.from("maintenance_windows").select("id,name,starts_at,ends_at,device_id,location_id").order("starts_at", { ascending: true })
+      ]);
+      if (alive && settingRows?.[0]) setOrgSettings(settingRows[0]);
+      if (alive && windows) setMaintenanceRows(windows);
+
       if (alive && !le && locs) { const mapped = locs.map((l: any) => ({ id: l.id, name: l.name, type: l.location_type, parent_id: l.parent_id, description: l.description })); setLocations(mapped); setNewDevice(prev => ({ ...prev, location_id: mapped.some((l: Location) => l.id === prev.location_id) ? prev.location_id : (mapped[0]?.id || "") })); setNewLocation(prev => ({ ...prev, parent_id: mapped.some((l: Location) => l.id === prev.parent_id) ? prev.parent_id : (mapped[0]?.id || "") })); }
       const { data, error } = await sb.from("devices").select("id,name,host,target_type,check_type,location_id,enabled,interval_seconds,category,agent_id,current_status,current_latency_ms,current_packet_loss,last_checked_at").order("name");
       if (alive && !error && data) setDevices(data.map((d: any) => ({ id: d.id, name: d.name, host: d.host, target_type: d.target_type, check_type: d.check_type || "ping", location_id: d.location_id, enabled: d.enabled, interval_seconds: d.interval_seconds, category: d.category || "Other", agent_id: d.agent_id, status: d.enabled ? (d.current_status || "unknown") : "maintenance", latency_ms: d.current_latency_ms, packet_loss: d.current_packet_loss ?? 100, last_checked_at: d.last_checked_at })));
@@ -149,6 +161,49 @@ export default function Home() {
     }
     setShowLocation(false); setNewLocation({ name: "", type: "other", parent_id: "" });
     setToast(sb ? "Location created." : "Demo location created locally; connect Supabase to persist it.");
+  }
+
+  async function saveSettings(e: React.FormEvent) {
+    e.preventDefault();
+    const sb = getSupabase();
+    if (!sb || !orgSettings.id) { setToast("Workspace settings are unavailable. Ensure the initial organization settings row exists and your account is an admin."); return; }
+    const { error } = await sb.from("organization_settings").update({
+      name: orgSettings.name.trim(), timezone: orgSettings.timezone,
+      default_interval_seconds: Number(orgSettings.default_interval_seconds),
+      ping_attempts: Number(orgSettings.ping_attempts),
+      ping_timeout_seconds: Number(orgSettings.ping_timeout_seconds),
+      history_retention_days: Number(orgSettings.history_retention_days)
+    }).eq("id", orgSettings.id);
+    if (error) { setToast("Could not save settings: " + error.message); return; }
+    setToast("Workspace settings saved.");
+  }
+
+  async function addMaintenance(e: React.FormEvent) {
+    e.preventDefault();
+    const sb = getSupabase();
+    if (!sb) { setToast("Maintenance scheduling requires Supabase."); return; }
+    if (!newMaintenance.device_id && !newMaintenance.location_id) { setToast("Choose a device or location for this maintenance window."); return; }
+    const starts = new Date(newMaintenance.starts_at), ends = new Date(newMaintenance.ends_at);
+    if (!newMaintenance.name.trim() || !newMaintenance.starts_at || !newMaintenance.ends_at || !Number.isFinite(starts.getTime()) || !Number.isFinite(ends.getTime()) || ends <= starts) { setToast("Enter a name and a valid end time after the start time."); return; }
+    setMaintenanceBusy(true);
+    const { data, error } = await sb.from("maintenance_windows").insert({
+      name: newMaintenance.name.trim(), starts_at: starts.toISOString(), ends_at: ends.toISOString(),
+      device_id: newMaintenance.device_id || null, location_id: newMaintenance.location_id || null
+    }).select("id,name,starts_at,ends_at,device_id,location_id").single();
+    setMaintenanceBusy(false);
+    if (error) { setToast("Could not schedule maintenance: " + error.message); return; }
+    if (data) setMaintenanceRows(prev => [...prev, data].sort((a,b) => a.starts_at.localeCompare(b.starts_at)));
+    setNewMaintenance({ name: "", starts_at: "", ends_at: "", device_id: "", location_id: "" });
+    setToast("Maintenance window scheduled. Incident creation will be suppressed for its scope.");
+  }
+
+  async function deleteMaintenance(id: string) {
+    const sb = getSupabase();
+    if (!sb) return;
+    const { error } = await sb.from("maintenance_windows").delete().eq("id", id);
+    if (error) { setToast("Could not delete maintenance window: " + error.message); return; }
+    setMaintenanceRows(prev => prev.filter(row => row.id !== id));
+    setToast("Maintenance window removed.");
   }
 
   async function openHistory(device: Device) {
@@ -313,9 +368,9 @@ export default function Home() {
 
         {page === "Reports" && <div className="report-grid"><section className="panel report-card"><div className="panel-header"><div><h2>Availability report</h2><p>Current-state estimate across enabled devices</p></div><Activity size={18} className="muted"/></div><div className="report-big">{counts.up + counts.down ? availability.toFixed(1) : "—"}{counts.up + counts.down > 0 && <span>%</span>}</div><p className="report-note">This is a snapshot, not a time-weighted uptime SLA. Use persisted ping history for accurate reporting.</p><div className="heading-actions"><button className="button button-secondary" onClick={exportCsv}><Download size={15}/> Export devices</button><button className="button button-primary" onClick={exportAvailabilityCsv}><Download size={15}/> 24-hour check report</button></div></section><section className="panel report-card"><div className="panel-header"><div><h2>Reachability mix</h2><p>Public vs private targets</p></div><Globe2 size={18} className="muted"/></div><div className="mix-row"><span><Globe2 size={15}/> Public targets</span><strong>{devices.filter(d=>d.target_type==="public").length}</strong></div><div className="mix-bar"><i style={{width:`${devices.length?devices.filter(d=>d.target_type==="public").length/devices.length*100:0}%`}}/></div><div className="mix-row"><span><Network size={15}/> Private targets</span><strong>{devices.filter(d=>d.target_type==="private").length}</strong></div><div className="mix-bar private"><i style={{width:`${devices.length?devices.filter(d=>d.target_type==="private").length/devices.length*100:0}%`}}/></div></section></div>}
 
-        {page === "Maintenance" && <section className="panel empty-state"><div className="empty-icon"><Wrench size={24}/></div><h2>Maintenance windows</h2><p>Schedule planned maintenance to suppress expected downtime alerts. The schema supports maintenance windows; scheduling UI and alert suppression rules are next to wire up.</p><button className="button button-secondary" disabled title="Maintenance scheduling is not implemented yet"><Wrench size={15}/> Scheduling not enabled</button></section>}
+        {page === "Maintenance" && <div className="maintenance-layout"><section className="panel settings-card"><h2>Schedule maintenance</h2><p>Suppress new incident creation for a device or an entire location during planned work.</p><form onSubmit={addMaintenance}><label>Window name<input required value={newMaintenance.name} onChange={e=>setNewMaintenance({...newMaintenance,name:e.target.value})} placeholder="e.g. Core switch firmware"/></label><div className="form-row"><label>Starts at<input type="datetime-local" required value={newMaintenance.starts_at} onChange={e=>setNewMaintenance({...newMaintenance,starts_at:e.target.value})}/></label><label>Ends at<input type="datetime-local" required value={newMaintenance.ends_at} onChange={e=>setNewMaintenance({...newMaintenance,ends_at:e.target.value})}/></label></div><label>Device scope<select value={newMaintenance.device_id} onChange={e=>setNewMaintenance({...newMaintenance,device_id:e.target.value,location_id:e.target.value?"":newMaintenance.location_id})}><option value="">No specific device</option>{devices.map(d=><option key={d.id} value={d.id}>{d.name} · {d.host}</option>)}</select></label><label>Location scope<select value={newMaintenance.location_id} onChange={e=>setNewMaintenance({...newMaintenance,location_id:e.target.value,device_id:e.target.value?"":newMaintenance.device_id})}><option value="">No specific location</option>{locations.map(l=><option key={l.id} value={l.id}>{l.name}</option>)}</select></label><div className="modal-actions"><button disabled={maintenanceBusy} className="button button-primary" type="submit"><Plus size={15}/>{maintenanceBusy?"Scheduling…":"Schedule window"}</button></div></form></section><section className="panel settings-card"><h2>Scheduled windows</h2><p>Times are displayed in your browser's local timezone.</p><div className="incident-list">{maintenanceRows.length===0?<div className="empty-table">No maintenance windows scheduled.</div>:maintenanceRows.map(row=>{const scope=row.device_id?devices.find(d=>d.id===row.device_id)?.name:locations.find(l=>l.id===row.location_id)?.name || "Location";const active=new Date(row.starts_at)<=new Date()&&new Date(row.ends_at)>new Date();return <div className="incident-row" key={row.id}><span className="incident-icon warning"><Wrench size={15}/></span><div className="incident-copy"><strong>{row.name}</strong><span>{scope || "Selected scope"}</span><small>{new Date(row.starts_at).toLocaleString()} – {new Date(row.ends_at).toLocaleString()}</small></div><span className={`incident-state ${active?"acknowledged":"open"}`}>{active?"active":new Date(row.ends_at)<new Date()?"ended":"scheduled"}</span><button className="button button-secondary button-small" onClick={()=>deleteMaintenance(row.id)}>Remove</button></div>;})}</div></section></div>}
 
-        {page === "Settings" && <div className="settings-grid"><section className="panel settings-card"><h2>Monitoring defaults</h2><p>Default values used for new targets.</p><label>Check interval<select defaultValue="60"><option value="30">30 seconds</option><option value="60">60 seconds</option><option value="300">5 minutes</option></select></label><label>Ping attempts<select defaultValue="3"><option value="1">1 attempt</option><option value="3">3 attempts</option><option value="5">5 attempts</option></select></label><label>Timeout per attempt<select defaultValue="2"><option value="1">1 second</option><option value="2">2 seconds</option><option value="5">5 seconds</option></select></label><button className="button button-secondary" disabled title="Persisted organization settings are not wired yet">Settings storage not enabled</button></section><section className="panel settings-card"><h2>Workspace and data</h2><p>Single organization for V1, with flexible nested locations.</p><div className="summary-stat"><span>Data source</span><strong>{isDemo?"Not connected":"Supabase"}</strong></div><div className="summary-stat"><span>Device records</span><strong>{devices.length}</strong></div><div className="summary-stat"><span>Location records</span><strong>{locations.length}</strong></div><button className="button button-secondary" onClick={()=>setToast("Review README.md for environment setup, SQL migration, and deployment steps.")}>Configuration guide <ExternalLink size={14}/></button></section></div>}
+        {page === "Settings" && <div className="settings-grid"><form className="panel settings-card" onSubmit={saveSettings}><h2>Workspace settings</h2><p>Organization-wide monitoring defaults. Saving requires administrator access.</p><label>Organization name<input required value={orgSettings.name} onChange={e=>setOrgSettings({...orgSettings,name:e.target.value})}/></label><label>Timezone<input required value={orgSettings.timezone} onChange={e=>setOrgSettings({...orgSettings,timezone:e.target.value})} placeholder="Asia/Kolkata"/></label><label>Default check interval<select value={orgSettings.default_interval_seconds} onChange={e=>setOrgSettings({...orgSettings,default_interval_seconds:Number(e.target.value)})}><option value={30}>30 seconds</option><option value={60}>60 seconds</option><option value={300}>5 minutes</option><option value={900}>15 minutes</option><option value={3600}>1 hour</option></select></label><label>Ping attempts<select value={orgSettings.ping_attempts} onChange={e=>setOrgSettings({...orgSettings,ping_attempts:Number(e.target.value)})}><option value={1}>1 attempt</option><option value={3}>3 attempts</option><option value={5}>5 attempts</option></select></label><label>Timeout per attempt<select value={orgSettings.ping_timeout_seconds} onChange={e=>setOrgSettings({...orgSettings,ping_timeout_seconds:Number(e.target.value)})}><option value={1}>1 second</option><option value={2}>2 seconds</option><option value={5}>5 seconds</option></select></label><label>History retention<select value={orgSettings.history_retention_days} onChange={e=>setOrgSettings({...orgSettings,history_retention_days:Number(e.target.value)})}><option value={7}>7 days</option><option value={30}>30 days</option><option value={90}>90 days</option><option value={365}>365 days</option></select></label><button className="button button-primary" type="submit" disabled={!orgSettings.id}>Save workspace settings</button>{!orgSettings.id&&<span className="muted tiny">No settings row is provisioned yet; run migration 007 and refresh.</span>}</form><section className="panel settings-card"><h2>Workspace and data</h2><p>Single organization for V1, with flexible nested locations.</p><div className="summary-stat"><span>Data source</span><strong>{isDemo?"Not connected":"Supabase"}</strong></div><div className="summary-stat"><span>Device records</span><strong>{devices.length}</strong></div><div className="summary-stat"><span>Location records</span><strong>{locations.length}</strong></div><div className="summary-stat"><span>Maintenance windows</span><strong>{maintenanceRows.length}</strong></div><button className="button button-secondary" onClick={()=>setToast("Review README.md for environment setup, SQL migration, and deployment steps.")}>Configuration guide <ExternalLink size={14}/></button></section></div>}
       </div>
       <footer className="footer"><span><span className="pulse-dot"/> NetPulse V1</span><span>HTTP · TCP · DNS · ICMP checks</span><span>System status <strong className="footer-ok">{isDemo ? "Awaiting configuration" : "Connected"}</strong></span></footer>
     </main>
