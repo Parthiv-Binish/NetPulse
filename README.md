@@ -100,3 +100,14 @@ The NetPulse Supabase project has migrations 001–003 provisioned; migration 00
 - Migration 003 creates a unique index allowing at most one open/acknowledged incident per device. Review existing incident rows before applying it if migrating a non-empty environment.
 - CI runs Python unit tests, TypeScript checks, and a Next.js production build. Passing CI is necessary but not a substitute for staging checks, ICMP capability checks, database migration review, and end-to-end testing.
 - Generic HTTPS JSON webhook alerts are supported through `ALERT_WEBHOOK_URL`; email/SMS-specific delivery, SNMP polling, multi-tenant isolation, and HA scheduler leasing are not implemented. Configure and verify webhook delivery separately. Webhook delivery must be configured and verified separately.
+
+
+## Production documentation
+
+- [Security model and verification](docs/SECURITY.md)
+- [Production operations runbook](docs/OPERATIONS.md)
+- [Production readiness report and open acceptance gates](docs/PRODUCTION_READINESS.md)
+- [Project architecture and implementation report](docs/PROJECT_REPORT.md)
+- [Demo and viva guide](docs/DEMO_AND_VIVA.md)
+
+Read the security and operations documents before connecting production networks or customer data. A deployed service is not automatically security-certified; the readiness report records verified controls and remaining acceptance tests.
