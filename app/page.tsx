@@ -234,6 +234,27 @@ export default function Home() {
     setToast("Signed out.");
   }
 
+  async function exportAvailabilityCsv() {
+    const sb = getSupabase();
+    if (!sb) { setToast("Availability export requires a connected database."); return; }
+    const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+    const { data, error } = await sb.from("ping_results")
+      .select("checked_at,device_id,success,latency_ms,packet_loss,error")
+      .gte("checked_at", since)
+      .order("checked_at", { ascending: true });
+    if (error) { setToast("Could not export availability report: " + error.message); return; }
+    const byId = new Map(devices.map(d => [d.id, d]));
+    const rows = [["Checked at","Device","Target","Protocol","Success","Latency ms","Packet loss %","Error"],
+      ...(data || []).map((r: any) => {
+        const d = byId.get(r.device_id);
+        return [r.checked_at, d?.name || r.device_id, d?.host || "", d?.check_type || "ping", r.success ? "yes" : "no", r.latency_ms ?? "", r.packet_loss ?? "", r.error || ""];
+      })];
+    const csv = rows.map(row => row.map(v => `"${String(v).replaceAll('"','""')}"`).join(",")).join("\\n");
+    const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8;" }));
+    const a = document.createElement("a"); a.href = url; a.download = "netpulse-availability-24h.csv"; a.click(); URL.revokeObjectURL(url);
+    setToast(`Exported ${Math.max(0, rows.length - 1)} check results from the last 24 hours.`);
+  }
+
   function exportCsv() {
     const rows = [["Name","Host","Type","Location","Status","Latency ms","Packet loss %","Last checked"], ...filteredDevices.map(d => [d.name,d.host,d.target_type,locationLabel(d.location_id),d.status,d.latency_ms ?? "",d.packet_loss, d.last_checked_at || ""])];
     const csv = rows.map(row => row.map(v => `"${String(v).replaceAll('"','""')}"`).join(",")).join("\n");
@@ -290,7 +311,7 @@ export default function Home() {
           const a = document.createElement("a"); a.href = url; a.download = "netpulse-incidents.csv"; a.click(); URL.revokeObjectURL(url);
         }}><Download size={15}/> Export incidents</button></div><div className="incident-list incident-list-large">{incidents.map(inc=>{const device=devices.find(d=>d.id===inc.device_id);return <div className="incident-row" key={inc.id}><span className={`incident-icon ${inc.severity}`}><AlertTriangle size={15}/></span><div className="incident-copy"><strong>{device?.name || inc.title}</strong><span>{inc.title}</span><small>Started {new Date(inc.started_at).toLocaleString()}</small></div><span className={`incident-state ${inc.status}`}>{inc.status}</span>{inc.status === "open" && <button className="button button-secondary button-small" onClick={() => acknowledgeIncident(inc)}>Acknowledge</button>}</div>;})}</div></section>}
 
-        {page === "Reports" && <div className="report-grid"><section className="panel report-card"><div className="panel-header"><div><h2>Availability report</h2><p>Current-state estimate across enabled devices</p></div><Activity size={18} className="muted"/></div><div className="report-big">{counts.up + counts.down ? availability.toFixed(1) : "—"}{counts.up + counts.down > 0 && <span>%</span>}</div><p className="report-note">This is a snapshot, not a time-weighted uptime SLA. Use persisted ping history for accurate reporting.</p><button className="button button-secondary" onClick={exportCsv}><Download size={15}/> Export device snapshot</button></section><section className="panel report-card"><div className="panel-header"><div><h2>Reachability mix</h2><p>Public vs private targets</p></div><Globe2 size={18} className="muted"/></div><div className="mix-row"><span><Globe2 size={15}/> Public targets</span><strong>{devices.filter(d=>d.target_type==="public").length}</strong></div><div className="mix-bar"><i style={{width:`${devices.length?devices.filter(d=>d.target_type==="public").length/devices.length*100:0}%`}}/></div><div className="mix-row"><span><Network size={15}/> Private targets</span><strong>{devices.filter(d=>d.target_type==="private").length}</strong></div><div className="mix-bar private"><i style={{width:`${devices.length?devices.filter(d=>d.target_type==="private").length/devices.length*100:0}%`}}/></div></section></div>}
+        {page === "Reports" && <div className="report-grid"><section className="panel report-card"><div className="panel-header"><div><h2>Availability report</h2><p>Current-state estimate across enabled devices</p></div><Activity size={18} className="muted"/></div><div className="report-big">{counts.up + counts.down ? availability.toFixed(1) : "—"}{counts.up + counts.down > 0 && <span>%</span>}</div><p className="report-note">This is a snapshot, not a time-weighted uptime SLA. Use persisted ping history for accurate reporting.</p><div className="heading-actions"><button className="button button-secondary" onClick={exportCsv}><Download size={15}/> Export devices</button><button className="button button-primary" onClick={exportAvailabilityCsv}><Download size={15}/> 24-hour check report</button></div></section><section className="panel report-card"><div className="panel-header"><div><h2>Reachability mix</h2><p>Public vs private targets</p></div><Globe2 size={18} className="muted"/></div><div className="mix-row"><span><Globe2 size={15}/> Public targets</span><strong>{devices.filter(d=>d.target_type==="public").length}</strong></div><div className="mix-bar"><i style={{width:`${devices.length?devices.filter(d=>d.target_type==="public").length/devices.length*100:0}%`}}/></div><div className="mix-row"><span><Network size={15}/> Private targets</span><strong>{devices.filter(d=>d.target_type==="private").length}</strong></div><div className="mix-bar private"><i style={{width:`${devices.length?devices.filter(d=>d.target_type==="private").length/devices.length*100:0}%`}}/></div></section></div>}
 
         {page === "Maintenance" && <section className="panel empty-state"><div className="empty-icon"><Wrench size={24}/></div><h2>Maintenance windows</h2><p>Schedule planned maintenance to suppress expected downtime alerts. The schema supports maintenance windows; scheduling UI and alert suppression rules are next to wire up.</p><button className="button button-secondary" disabled title="Maintenance scheduling is not implemented yet"><Wrench size={15}/> Scheduling not enabled</button></section>}
 
