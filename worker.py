@@ -285,6 +285,31 @@ async def notify_event(event: str, device_id: str, title: str, checked_at: str) 
         print(f"NetPulse alert delivery failed: {type(exc).__name__}")
 
 
+async def is_in_maintenance(device_id: str, checked_at: str) -> bool:
+    """Return true when a device or its location is covered by an active window."""
+    devices = await sb_request(
+        "GET", "devices",
+        params={"select": "location_id", "id": f"eq.{device_id}", "limit": "1"},
+    )
+    if not devices:
+        return False
+    scopes = [f"device_id.eq.{device_id}"]
+    location_id = devices[0].get("location_id")
+    if location_id:
+        scopes.append(f"location_id.eq.{location_id}")
+    windows = await sb_request(
+        "GET", "maintenance_windows",
+        params={
+            "select": "id",
+            "or": f"({','.join(scopes)})",
+            "starts_at": f"lte.{checked_at}",
+            "ends_at": f"gt.{checked_at}",
+            "limit": "1",
+        },
+    )
+    return bool(windows)
+
+
 async def update_incident_state(device_id: str, success: bool, checked_at: str):
     """Debounce transient packet loss; recover both open and acknowledged incidents."""
     active = await sb_request(
@@ -299,6 +324,10 @@ async def update_incident_state(device_id: str, success: bool, checked_at: str):
                 body={"status": "resolved", "resolved_at": checked_at},
             )
             await notify_event("recovered", device_id, "Target reachable again", checked_at)
+        return
+    # Planned maintenance suppresses new incidents for the device or its location.
+    # Probe results are still recorded so operators retain a complete audit trail.
+    if await is_in_maintenance(device_id, checked_at):
         return
     # Require three consecutive failed checks, matching the project's incident threshold.
     recent = await sb_request(
