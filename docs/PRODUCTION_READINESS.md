@@ -23,9 +23,12 @@ The application is deployed and the database security posture has been materiall
 
 - Supabase Security Advisor still reports leaked-password protection disabled. Enable this in Auth settings and rerun the advisor.
 - Follow-up migration `006_policy_and_foreign_key_optimization` split read/write policies and added indexes for the previously unindexed foreign keys. The latest performance advisor no longer reports those two categories; it still reports indexes as unused because the production dataset has not exercised them yet.
-- GitHub Actions returned no workflow-run record for the latest commits, so CI execution is not independently confirmed. Check repository Actions settings and enable workflows if disabled.
+- Expanded HTTP/TCP/DNS probe tests and updated CI to generate a temporary lockfile before `npm ci`, run Python tests, TypeScript checks, Next.js build, `pip-audit`, and `npm audit`.
+- Added scheduled CodeQL `security-extended` analysis for TypeScript/JavaScript and Python.
+- GitHub Actions runs observed in this review are stuck queued or end in `startup_failure` with no job records. Therefore none of the new CI or CodeQL checks is yet verified as passing. Investigate repository Actions/runner availability before treating CI as a gate.
+- The repository still has no committed npm lockfile. CI generates a lockfile during the run; commit a reviewed lockfile when a maintainer can run npm in a network-enabled environment.
 - Full external penetration testing has not been performed.
-- End-to-end private LAN agent, protocol coverage, webhook delivery, backup restoration, and incident recovery have not been demonstrated in a controlled production-like test.
+- Expanded unit tests were committed for HTTP success/failure, TCP success/malformed target, and DNS failure, but could not be run in this environment because outbound GitHub/network DNS was unavailable. End-to-end private LAN agent, protocol coverage, webhook delivery, backup restoration, and incident recovery have not been demonstrated in a controlled production-like test.
 - Render currently reports a free plan. This is not an appropriate uptime guarantee for a business-critical monitoring service.
 - Deployment metadata does not establish real user-facing health or successful real-world probe delivery.
 
