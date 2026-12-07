@@ -92,5 +92,57 @@ class MultiProtocolCheckTests(unittest.TestCase):
         self.assertEqual(result["packet_loss"], 0)
 
 
+class HttpCheckTests(unittest.TestCase):
+    @patch("worker.httpx.Client")
+    @patch("worker.validate_public_target")
+    def test_http_2xx_is_success(self, validate_host, client_cls):
+        response = SimpleNamespace(status_code=204)
+        client = client_cls.return_value.__enter__.return_value
+        client.get.return_value = response
+        result = worker.check_target("http", "https://example.com/health")
+        self.assertTrue(result["success"])
+        validate_host.assert_called_once_with("example.com")
+        client.get.assert_called_once_with("https://example.com/health")
+
+    @patch("worker.httpx.Client")
+    @patch("worker.validate_public_target")
+    def test_http_5xx_is_failure(self, validate_host, client_cls):
+        response = SimpleNamespace(status_code=503)
+        client_cls.return_value.__enter__.return_value.get.return_value = response
+        result = worker.check_target("http", "https://example.com/health")
+        self.assertFalse(result["success"])
+        self.assertIn("HTTP 503", result["error"])
+
+    def test_http_embedded_credentials_rejected(self):
+        result = worker.check_target("http", "https://user:pass@example.com/")
+        self.assertFalse(result["success"])
+        self.assertIn("valid http", result["error"].lower())
+
+
+class TcpCheckTests(unittest.TestCase):
+    @patch("worker.socket.create_connection")
+    @patch("worker.validate_public_target", return_value="example.com")
+    def test_tcp_success(self, validate_host, connect):
+        connect.return_value.__enter__.return_value = None
+        result = worker.check_target("tcp", "example.com:443")
+        self.assertTrue(result["success"])
+        connect.assert_called_once()
+        validate_host.assert_called_once_with("example.com")
+
+    def test_tcp_rejects_malformed_target(self):
+        result = worker.check_target("tcp", "example.com")
+        self.assertFalse(result["success"])
+        self.assertIn("hostname:port", result["error"])
+
+
+class DnsCheckTests(unittest.TestCase):
+    @patch("worker.socket.getaddrinfo")
+    def test_dns_lookup_failure_is_down(self, lookup):
+        lookup.side_effect = OSError("name resolution failed")
+        result = worker.check_target("dns", "1.1.1.1")
+        self.assertFalse(result["success"])
+        self.assertIn("name resolution failed", result["error"])
+
+
 if __name__ == "__main__":
     unittest.main()
