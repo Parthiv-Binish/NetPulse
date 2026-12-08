@@ -8,7 +8,7 @@ Run against a controlled lab target that you own or are authorized to test. Reco
 | T2 | Stop the test server and allow three scheduled failures | Status becomes DOWN and exactly one incident opens after failure three | Three failed checks and incident timestamp |
 | T3 | Start the server again | Status returns UP; incident resolves and duration is recorded | Successful check and resolved incident |
 | T4 | Submit an unsupported check kind such as smtp to the protected endpoint API | HTTP 400 with a clear validation message | Request and response |
-| T5 | Submit an interval of one second | HTTP 422 validation error; two seconds is accepted by the API/schema | Request and response |
+| T5 | Submit an interval of one second | HTTP 400 validation error; two seconds is accepted by the API/schema | Request and response |
 | T6 | Acknowledge an open incident as an authorized operator | Incident changes to acknowledged | Updated incident row/UI |
 | T7 | Perform a DNS lookup for a deliberately nonexistent test hostname | Failed result with a useful resolver error | Check result and error |
 | T8 | Ping loopback from the local agent host | Successful ICMP result when OS permissions and local firewall allow it | Agent result and manual OS ping comparison |
