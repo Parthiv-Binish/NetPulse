@@ -43,7 +43,7 @@ This extension evolves NetPulse Lite into a database-backed operations workspace
 
 ## First workspace bootstrap
 
-The current deployment has no provisioned organization_members row. Migration 011 adds a narrowly scoped first-member insert policy: while the workspace has zero members, only the oldest confirmed Auth account may create its own membership as admin. After that first row exists, the policy no longer permits self-enrolment. The Master Data screen attempts this bootstrap once when an authenticated account has no membership; the database verifies that it is the oldest confirmed Auth account. Subsequent users must be added by an administrator through a future invitation workflow.
+The current deployment has no provisioned organization_members row. Migration 011 adds a narrowly scoped first-member insert policy: while the workspace has zero members, only the oldest confirmed Auth account may create its own membership as admin. After that first row exists, the policy no longer permits self-enrolment. The Master Data screen attempts this bootstrap once when an authenticated account has no membership; the database verifies that it is the oldest confirmed Auth account. Subsequent existing Auth users can be added by an administrator using their Auth UUID in the Workspace Members form. This does not create Auth accounts or send invitations.
 
 ## Operational workflow
 
@@ -80,5 +80,6 @@ Apply in order:
 - 015_incident_notification_cadence.sql
 - 016_incident_membership_audit_integrity.sql
 - 017_device_tag_assignment_form_identity.sql
+- 018_workspace_membership_management.sql
 
-Migration 009 is additive and does not delete existing monitoring data. Migration 010 splits RLS read/write policies and indexes foreign keys. Migration 011 enables one-time bootstrap and audit triggers. Migration 012 requires an environment-variable secret reference for enabled channels and extends audit coverage. Migration 013 restricts first-admin bootstrap to the oldest confirmed Auth account. Migration 014 links incidents to alert policies and adds stable IDs for policy-channel routes. Migration 015 persists reminder timestamps for repeat notifications. Migration 016 adds incident and membership audit coverage and enforces one default dashboard. Migration 017 gives device-tag assignments stable IDs for database-backed forms.
+Migration 009 is additive and does not delete existing monitoring data. Migration 010 splits RLS read/write policies and indexes foreign keys. Migration 011 enables one-time bootstrap and audit triggers. Migration 012 requires an environment-variable secret reference for enabled channels and extends audit coverage. Migration 013 restricts first-admin bootstrap to the oldest confirmed Auth account. Migration 014 links incidents to alert policies and adds stable IDs for policy-channel routes. Migration 015 persists reminder timestamps for repeat notifications. Migration 016 adds incident and membership audit coverage and enforces one default dashboard. Migration 017 gives device-tag assignments stable IDs for database-backed forms. Migration 018 adds admin-managed role changes for existing Auth users and prevents removal or demotion of the final workspace administrator.
