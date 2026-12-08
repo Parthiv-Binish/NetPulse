@@ -104,7 +104,7 @@ export default function Home() {
       if (alive && (le || error || uptimeError || trendError || incidentError || agentError)) setToast("Connected to Supabase, but some monitoring data could not be loaded. Check schema and RLS.");
       refreshTimer = setInterval(async () => {
         const [deviceRefresh, incidentRefresh, trendRefresh, agentRefresh, uptimeRefresh] = await Promise.all([
-          sb.from("devices").select("id,name,host,target_type,check_type,location_id,enabled,interval_seconds,category,agent_id,current_status,current_latency_ms,current_packet_loss,last_checked_at").order("name"),
+          sb.from("devices").select("id,name,host,target_type,check_type,location_id,enabled,interval_seconds,category,agent_id,group_id,check_profile_id,environment,criticality,owner_team,description,current_status,current_latency_ms,current_packet_loss,last_checked_at").order("name"),
           sb.from("incidents").select("id,device_id,title,severity,status,started_at,resolved_at,acknowledged_at,acknowledged_by").order("started_at", { ascending: false }).limit(50),
           sb.from("ping_results").select("checked_at,latency_ms,packet_loss,success").order("checked_at", { ascending: false }).limit(24),
           sb.from("monitoring_agents").select("id,name,location_id,status,last_seen_at,version,hostname,platform,cpu_percent,memory_percent,disk_percent,network_sent_bytes,network_recv_bytes,health_updated_at").order("name"),
@@ -156,7 +156,7 @@ export default function Home() {
       }
       const payload = { name: newDevice.name.trim(), host, target_type: newDevice.target_type, check_type: newDevice.check_type, location_id: newDevice.location_id || null, category: newDevice.category || "Other", interval_seconds: newDevice.interval_seconds, group_id:newDevice.group_id || null, check_profile_id:newDevice.check_profile_id || null, environment:newDevice.environment, criticality:newDevice.criticality, owner_team:newDevice.owner_team.trim() || null, description:newDevice.description.trim() || null };
       const query = editingDeviceId ? sb.from("devices").update(payload).eq("id", editingDeviceId) : sb.from("devices").insert({ ...payload, enabled: true });
-      const { data, error } = await query.select("id,name,host,target_type,check_type,location_id,enabled,interval_seconds,category,agent_id,current_status,current_latency_ms,current_packet_loss,last_checked_at").single();
+      const { data, error } = await query.select("id,name,host,target_type,check_type,location_id,enabled,interval_seconds,category,agent_id,group_id,check_profile_id,environment,criticality,owner_team,description,current_status,current_latency_ms,current_packet_loss,last_checked_at").single();
       if (error) {
         const message = error.code === "42501" || /row-level security/i.test(error.message)
           ? "Supabase blocked this insert under row-level security. Confirm you are signed in with the NetPulse workspace admin/operator account, then refresh. Your device was not created."
