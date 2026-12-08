@@ -72,6 +72,6 @@ The application uses open-source components, but hosted free plans are not an up
 Apply in order:
 - 009_enterprise_observability_model.sql
 - 010_enterprise_rls_policy_optimization.sql
-- 011_secure_workspace_bootstrap_and_audit.sql
+- 011_secure_workspace_bootstrap_and_audit.sql\n- 012_notification_secret_and_audit_controls.sql
 
-Migration 009 is additive and does not delete existing monitoring data. Migration 010 splits RLS read/write policies and indexes foreign keys. Migration 011 enables one-time bootstrap and audit triggers.
+Migration 009 is additive and does not delete existing monitoring data. Migration 010 splits RLS read/write policies and indexes foreign keys. Migration 011 enables one-time bootstrap and audit triggers. Migration 012 requires an environment-variable secret reference for enabled channels and extends audit coverage.
