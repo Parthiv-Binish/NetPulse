@@ -162,9 +162,9 @@ The enterprise extension adds database-backed master data and operational workfl
 - **Alerting:** configurable alert policies, incident debounce/recovery thresholds and notification channel metadata.
 - **Metrics:** metric catalog and time-series samples; agent CPU, RAM, disk and network telemetry is persisted when matching definitions exist. Prometheus can scrape the authenticated worker `/metrics` endpoint using `WORKER_TOKEN` as a Bearer token.
 - **Dashboards:** persisted dashboard and panel definitions with JSON query/layout configuration.
-- **Governance:** one-time first-admin bootstrap only when no workspace members exist, RLS on all new tables, and database-triggered audit history.
+- **Governance:** oldest-confirmed-account first-admin bootstrap, admin-managed membership roles, last-admin protection, RLS on all new tables, and database-triggered audit history.
 - **Master data:** use the authenticated **Master data** workspace. It has real database entry/edit/delete forms and empty states; migrations do not seed demo records.
 
 Notification credentials are never stored in Postgres. Put the secret value in Render and store only its environment-variable name in notification_channels.secret_env_key. The current worker supports ntfy, generic HTTPS webhooks, Slack incoming webhooks and Discord webhooks; email delivery is not yet implemented.
 
-Apply migrations 009 through 017 after the existing migrations. Only the oldest confirmed Auth account can bootstrap itself as workspace admin while organization_members is empty; subsequent membership changes require an existing admin.
+Apply migrations 009 through 018 after the existing migrations. Only the oldest confirmed Auth account can bootstrap itself as workspace admin while organization_members is empty; subsequent membership changes require an existing admin.
