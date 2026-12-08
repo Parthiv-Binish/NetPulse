@@ -297,7 +297,7 @@ async def agent_results(result: AgentResult, authorization: str | None = Header(
     await update_incident_state(result.device_id, result.success, checked_at)
     return {"accepted": True}
 
-async def notify_event(event: str, device_id: str, title: str, checked_at: str) -> None:
+async def notify_event(event: str, device_id: str, title: str, checked_at: str, policy_id: str | None = None) -> None:
     """Deliver alerts through enabled database channels; delivery never blocks monitoring."""
     message = f"NetPulse {event}: {title} (device {device_id}) at {checked_at}"
     payload = {"text": message, "event": event, "device_id": device_id, "title": title, "checked_at": checked_at, "service": "netpulse"}
@@ -336,7 +336,7 @@ async def notify_event(event: str, device_id: str, title: str, checked_at: str) 
         except Exception as exc:
             print(f"NetPulse channel {channel.get('name')} delivery failed: {type(exc).__name__}")
     # Backward-compatible environment variables remain available during migration.
-    if not configured and NTFY_TOPIC:
+    if not configured and not routed and NTFY_TOPIC:
         if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", NTFY_TOPIC):
             try:
                 async with httpx.AsyncClient(timeout=5, follow_redirects=False) as client:
@@ -344,7 +344,7 @@ async def notify_event(event: str, device_id: str, title: str, checked_at: str) 
                     response.raise_for_status()
             except Exception as exc:
                 print(f"NetPulse ntfy delivery failed: {type(exc).__name__}")
-    if not configured and ALERT_WEBHOOK_URL:
+    if not configured and not routed and ALERT_WEBHOOK_URL:
         parsed = urlparse(ALERT_WEBHOOK_URL)
         try:
             if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
@@ -386,7 +386,7 @@ async def update_incident_state(device_id: str, success: bool, checked_at: str):
     """Apply persisted check-profile and alert-policy thresholds to incident transitions."""
     active = await sb_request(
         "GET", "incidents",
-        params={"select": "id,status", "device_id": f"eq.{device_id}", "status": "in.(open,acknowledged)", "limit": "1"},
+        params={"select": "id,status,alert_policy_id", "device_id": f"eq.{device_id}", "status": "in.(open,acknowledged)", "limit": "1"},
     )
     device_rows = await sb_request("GET", "devices", params={"select": "check_profile_id,environment", "id": f"eq.{device_id}", "limit": "1"})
     device = (device_rows or [{}])[0]
@@ -395,7 +395,7 @@ async def update_incident_state(device_id: str, success: bool, checked_at: str):
         profile_rows = await sb_request("GET", "check_profiles", params={"select": "failure_threshold,recovery_threshold,enabled", "id": f"eq.{device['check_profile_id']}", "limit": "1"})
         if profile_rows and profile_rows[0].get("enabled", True):
             profile = profile_rows[0]
-    policies = await sb_request("GET", "alert_policies", params={"select": "failure_threshold,recovery_threshold,severity,applies_to_environment", "enabled": "eq.true", "order": "created_at.asc", "limit": "100"})
+    policies = await sb_request("GET", "alert_policies", params={"select": "id,failure_threshold,recovery_threshold,severity,applies_to_environment,repeat_interval_seconds", "enabled": "eq.true", "order": "created_at.asc", "limit": "100"})
     policy = next((p for p in (policies or []) if not p.get("applies_to_environment") or p.get("applies_to_environment") == device.get("environment")), {})
     fail_threshold = max(1, min(20, int(policy.get("failure_threshold") or profile.get("failure_threshold") or 3)))
     recovery_threshold = max(1, min(20, int(policy.get("recovery_threshold") or profile.get("recovery_threshold") or 1)))
@@ -405,7 +405,7 @@ async def update_incident_state(device_id: str, success: bool, checked_at: str):
             recovered = len(recent_successes or []) >= recovery_threshold and all(row.get("success") is True for row in recent_successes[:recovery_threshold])
             if recovered:
                 await sb_request("PATCH", "incidents", params={"device_id": f"eq.{device_id}", "status": "in.(open,acknowledged)"}, body={"status": "resolved", "resolved_at": checked_at})
-                await notify_event("recovered", device_id, "Target reachable again", checked_at)
+                await notify_event("recovered", device_id, "Target reachable again", checked_at, active[0].get("alert_policy_id"))
         return
     if await is_in_maintenance(device_id, checked_at):
         return
@@ -415,6 +415,27 @@ async def update_incident_state(device_id: str, success: bool, checked_at: str):
         severity = "warning" if policy.get("severity") == "info" else (policy.get("severity") or "critical")
         await sb_request("POST", "incidents", body={"device_id": device_id, "title": "Monitor check failed", "severity": severity if severity in {"warning", "critical"} else "critical", "status": "open", "started_at": checked_at, "source": "probe"})
         await notify_event("incident_opened", device_id, "Monitor check failed", checked_at)
+
+async def process_repeat_alerts() -> None:
+    """Re-notify active incidents at the repeat cadence defined by their policy."""
+    rows = await sb_request("GET", "incidents", params={"select": "id,device_id,title,last_notified_at,alert_policy_id", "status": "in.(open,acknowledged)", "alert_policy_id": "not.is.null", "limit": "200"})
+    now = datetime.now(timezone.utc)
+    for incident in rows or []:
+        policies = await sb_request("GET", "alert_policies", params={"select": "repeat_interval_seconds,enabled", "id": f"eq.{incident['alert_policy_id']}", "limit": "1"})
+        if not policies or not policies[0].get("enabled", True):
+            continue
+        interval = max(60, min(604800, int(policies[0].get("repeat_interval_seconds") or 1800)))
+        last = incident.get("last_notified_at")
+        if last:
+            try:
+                elapsed = (now - datetime.fromisoformat(last.replace("Z", "+00:00"))).total_seconds()
+                if elapsed < interval:
+                    continue
+            except (ValueError, TypeError):
+                pass
+        checked = now.isoformat()
+        await notify_event("incident_reminder", incident["device_id"], incident.get("title") or "Active incident", checked, incident.get("alert_policy_id"))
+        await sb_request("PATCH", "incidents", params={"id": f"eq.{incident['id']}", "status": "in.(open,acknowledged)"}, body={"last_notified_at": checked})
 
 async def process_public_jobs():
     jobs = await sb_request("GET", "ping_jobs", params={"select": "id,device_id", "status": "eq.queued", "order": "created_at.asc", "limit": "100"})
@@ -462,7 +483,7 @@ async def check_due_devices():
             if last_retention_cleanup is None or (datetime.now(timezone.utc) - last_retention_cleanup).total_seconds() >= 21600:
                 await prune_expired_history()
                 last_retention_cleanup = datetime.now(timezone.utc)
-            await process_public_jobs()
+            await process_public_jobs()\n            await process_repeat_alerts()
             rows = await sb_request("GET", "devices", params={"select": "id,host,check_type,check_profile_id,enabled,target_type,interval_seconds,last_checked_at", "enabled": "eq.true", "target_type": "eq.public"})
             now = datetime.now(timezone.utc)
             for device in rows or []:
