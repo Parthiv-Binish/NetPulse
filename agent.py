@@ -13,7 +13,7 @@ import psutil
 API_URL = os.getenv("NETPULSE_API_URL", "").rstrip("/")
 AGENT_ID = os.getenv("NETPULSE_AGENT_ID", "")
 AGENT_TOKEN = os.getenv("NETPULSE_AGENT_TOKEN", "")
-POLL_SECONDS = max(10, int(os.getenv("NETPULSE_POLL_SECONDS", "30")))
+POLL_SECONDS = max(1, int(os.getenv("NETPULSE_POLL_SECONDS", "30")))
 
 def validate_private_target(host: str) -> str:
     host = host.strip().rstrip(".")
@@ -96,7 +96,7 @@ def main():
                 counters = psutil.net_io_counters()
                 health = {"agent_id":AGENT_ID,"hostname":platform.node(),"platform":platform.platform(),
                     "cpu_percent":psutil.cpu_percent(interval=0.1),"memory_percent":psutil.virtual_memory().percent,
-                    "disk_percent":psutil.disk_usage("C:\\\\" if platform.system().lower()=="windows" else "/").percent,
+                    "disk_percent":psutil.disk_usage(os.path.abspath(os.sep)).percent,
                     "network_sent_bytes":int(counters.bytes_sent),"network_recv_bytes":int(counters.bytes_recv),
                     "captured_at":datetime.now(timezone.utc).isoformat()}
                 client.post(f"{API_URL}/api/agent-health",headers=headers,json=health).raise_for_status()
