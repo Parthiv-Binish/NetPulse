@@ -62,8 +62,13 @@ export default function MasterDataPage(){
   setBusy(true);setError("");
   const {data:{user}}=await sb.auth.getUser();
   if(!user){setError("Sign in to manage workspace master data.");setBusy(false);return;}
-  const {data:membership,error:me}=await sb.from("organization_members").select("role").eq("user_id",user.id).maybeSingle();
-  if(me||!membership){setError("This account is not provisioned as a NetPulse workspace member. Ask a workspace administrator to grant membership.");setBusy(false);return;}
+  let {data:membership,error:me}=await sb.from("organization_members").select("role").eq("user_id",user.id).maybeSingle();
+  if(!membership&&!me){
+   const bootstrap=await sb.from("organization_members").insert({user_id:user.id,role:"admin"});
+   if(!bootstrap.error){membership={role:"admin"} as any;}
+   else {const retry=await sb.from("organization_members").select("role").eq("user_id",user.id).maybeSingle();membership=retry.data;me=retry.error;}
+  }
+  if(me||!membership){setError("This account is not provisioned as a NetPulse workspace member. The first-user bootstrap is available only while the workspace has no members; ask an existing administrator to grant membership.");setBusy(false);return;}
   setRole(membership.role);
   const results=await Promise.all([...masters.map(m=>sb.from(m.table).select("*").order("created_at",{ascending:false}).limit(500)),sb.from("devices").select("id,name,host").order("name")]);
   const next:Record<string,any[]>={};masters.forEach((m,i)=>{if(results[i].error){setError(results[i].error!.message);return;}next[m.key]=results[i].data||[];});
