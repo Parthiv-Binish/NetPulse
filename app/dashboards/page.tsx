@@ -27,7 +27,6 @@ export default function DashboardsPage(){
    sb.from("saved_dashboards").select("*").order("is_default",{ascending:false}).order("name"),
    sb.from("devices").select("id,name,host,current_status,current_latency_ms,current_packet_loss,environment,criticality").order("name"),
    sb.from("incidents").select("id,device_id,title,severity,status,started_at,resolved_at").order("started_at",{ascending:false}).limit(100),
-   sb.from("devices").select("id,name,host,current_status,current_latency_ms,current_packet_loss").order("name"),
    sb.from("service_dependencies").select("id,service_device_id,dependency_device_id,dependency_type,description"),
    sb.from("metric_catalog").select("id,metric_key,display_name,unit,metric_type").eq("enabled",true),
    sb.from("metric_samples").select("metric_id,device_id,value,sampled_at").order("sampled_at",{ascending:false}).limit(1000),
