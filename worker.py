@@ -434,7 +434,7 @@ async def check_due_devices():
             last_scheduler_run = now.isoformat()
         except Exception as exc:  # keep the scheduler alive; do not leak secrets
             print(f"NetPulse scheduler error: {type(exc).__name__}: {exc}")
-        await asyncio.sleep(INTERVAL)
+        await asyncio.sleep(min(INTERVAL, 2))
 
 
 # PDF-compatible API routes. All management/report routes require X-Worker-Token.
