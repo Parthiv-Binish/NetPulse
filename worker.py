@@ -301,7 +301,15 @@ async def notify_event(event: str, device_id: str, title: str, checked_at: str, 
     """Deliver alerts through enabled database channels; delivery never blocks monitoring."""
     message = f"NetPulse {event}: {title} (device {device_id}) at {checked_at}"
     payload = {"text": message, "event": event, "device_id": device_id, "title": title, "checked_at": checked_at, "service": "netpulse"}
-    channels = await sb_request("GET", "notification_channels", params={"select": "name,provider,destination,secret_env_key,enabled", "enabled": "eq.true", "limit": "100"})
+    routed = False
+    channel_params = {"select": "id,name,provider,destination,secret_env_key,enabled", "enabled": "eq.true", "limit": "100"}
+    if policy_id:
+        links = await sb_request("GET", "alert_policy_channels", params={"select": "channel_id", "policy_id": f"eq.{policy_id}"})
+        channel_ids = [row["channel_id"] for row in (links or []) if row.get("channel_id")]
+        if channel_ids:
+            channel_params["id"] = "in.(" + ",".join(channel_ids) + ")"
+            routed = True
+    channels = await sb_request("GET", "notification_channels", params=channel_params)
     configured = False
     for channel in channels or []:
         provider = channel.get("provider")
@@ -413,8 +421,8 @@ async def update_incident_state(device_id: str, success: bool, checked_at: str):
     consecutive_failures = len(recent or []) >= fail_threshold and all(row.get("success") is False for row in recent[:fail_threshold])
     if consecutive_failures and not active:
         severity = "warning" if policy.get("severity") == "info" else (policy.get("severity") or "critical")
-        await sb_request("POST", "incidents", body={"device_id": device_id, "title": "Monitor check failed", "severity": severity if severity in {"warning", "critical"} else "critical", "status": "open", "started_at": checked_at, "source": "probe"})
-        await notify_event("incident_opened", device_id, "Monitor check failed", checked_at)
+        await sb_request("POST", "incidents", body={"device_id": device_id, "alert_policy_id": policy.get("id"), "title": "Monitor check failed", "severity": severity if severity in {"warning", "critical"} else "critical", "status": "open", "started_at": checked_at, "last_notified_at": checked_at, "source": "probe"})
+        await notify_event("incident_opened", device_id, "Monitor check failed", checked_at, policy.get("id"))
 
 async def process_repeat_alerts() -> None:
     """Re-notify active incidents at the repeat cadence defined by their policy."""
@@ -483,7 +491,8 @@ async def check_due_devices():
             if last_retention_cleanup is None or (datetime.now(timezone.utc) - last_retention_cleanup).total_seconds() >= 21600:
                 await prune_expired_history()
                 last_retention_cleanup = datetime.now(timezone.utc)
-            await process_public_jobs()\n            await process_repeat_alerts()
+            await process_public_jobs()
+            await process_repeat_alerts()
             rows = await sb_request("GET", "devices", params={"select": "id,host,check_type,check_profile_id,enabled,target_type,interval_seconds,last_checked_at", "enabled": "eq.true", "target_type": "eq.public"})
             now = datetime.now(timezone.utc)
             for device in rows or []:
