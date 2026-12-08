@@ -263,7 +263,7 @@ async def agent_tasks(agent_id: str, authorization: str | None = Header(default=
     for device in rows or []:
         profile = {}
         if device.get("check_profile_id"):
-            profiles = await sb_request("GET", "check_profiles", params={"select": "protocol,interval_seconds,timeout_seconds,request_method,expected_status_min,expected_status_max,enabled", "id": f"eq.{device['check_profile_id']}", "limit": "1"})
+            profiles = await sb_request("GET", "check_profiles", params={"select": "protocol,interval_seconds,timeout_seconds,request_method,expected_status_min,expected_status_max,dns_record_type,enabled", "id": f"eq.{device['check_profile_id']}", "limit": "1"})
             if profiles and profiles[0].get("enabled", True):
                 profile = profiles[0]
         last = device.get("last_checked_at")
@@ -512,7 +512,7 @@ async def check_due_devices():
             for device in rows or []:
                 profile = {}
                 if device.get("check_profile_id"):
-                    profiles = await sb_request("GET", "check_profiles", params={"select": "protocol,interval_seconds,timeout_seconds,request_method,expected_status_min,expected_status_max,enabled", "id": f"eq.{device['check_profile_id']}", "limit": "1"})
+                    profiles = await sb_request("GET", "check_profiles", params={"select": "protocol,interval_seconds,timeout_seconds,request_method,expected_status_min,expected_status_max,dns_record_type,enabled", "id": f"eq.{device['check_profile_id']}", "limit": "1"})
                     if profiles and profiles[0].get("enabled", True):
                         profile = profiles[0]
                 interval = int(profile.get("interval_seconds") or device.get("interval_seconds") or INTERVAL)
