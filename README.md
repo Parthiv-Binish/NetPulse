@@ -167,4 +167,4 @@ The enterprise extension adds database-backed master data and operational workfl
 
 Notification credentials are never stored in Postgres. Put the secret value in Render and store only its environment-variable name in notification_channels.secret_env_key. The current worker supports ntfy, generic HTTPS webhooks, Slack incoming webhooks and Discord webhooks; email delivery is not yet implemented.
 
-Apply migrations 009, 010, 011 and 012 after the existing migrations. The first authenticated account can bootstrap itself as workspace admin only while organization_members is empty; subsequent membership changes require an existing admin.
+Apply migrations 009 through 013 after the existing migrations. The first authenticated account can bootstrap itself as workspace admin only while organization_members is empty; subsequent membership changes require an existing admin.
