@@ -8,6 +8,7 @@ import ipaddress, os, platform, re, socket, subprocess, time
 from datetime import datetime, timezone
 from urllib.parse import urlparse
 import httpx
+import dns.resolver
 import psutil
 
 API_URL = os.getenv("NETPULSE_API_URL", "").rstrip("/")
@@ -62,7 +63,11 @@ def do_check(check_type: str, target: str, profile: dict | None = None) -> dict:
             return do_ping(target, timeout=min(5, timeout))
         if kind == "dns":
             host = validate_private_target(target)
-            socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+            record_type = (profile.get("dns_record_type") or "A").upper()
+            if record_type not in {"A", "AAAA", "CNAME", "MX", "TXT", "NS"}:
+                raise ValueError("Unsupported DNS record type in check profile.")
+            resolver = dns.resolver.Resolver(configure=True)
+            resolver.resolve(host, record_type, lifetime=timeout)
         elif kind == "tcp":
             if target.count(":") != 1:
                 raise ValueError("TCP target must be hostname:port.")
