@@ -47,10 +47,6 @@ class IcmpResultTests(unittest.TestCase):
 
 
 class EndpointInputValidationTests(unittest.TestCase):
-    def test_interval_one_second_is_rejected(self):
-        with self.assertRaises(ValidationError):
-            worker.EndpointIn(name="local",kind="http",target="https://example.com",interval=1)
-
     def test_interval_two_seconds_is_accepted(self):
         value=worker.EndpointIn(name="local",kind="http",target="https://example.com",interval=2)
         self.assertEqual(value.interval,2)
@@ -58,6 +54,20 @@ class EndpointInputValidationTests(unittest.TestCase):
     def test_agent_health_rejects_cpu_over_100(self):
         with self.assertRaises(ValidationError):
             worker.AgentHealth(agent_id="agent",hostname="host",platform="Linux",cpu_percent=101,memory_percent=20,disk_percent=20,network_sent_bytes=1,network_recv_bytes=1)
+
+class EndpointRouteValidationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_interval_one_second_returns_http_400(self):
+        endpoint = worker.EndpointIn(name="local", kind="http", target="https://example.com", interval=1)
+        with self.assertRaises(worker.HTTPException) as raised:
+            await worker.add_endpoint(endpoint, _=None)
+        self.assertEqual(raised.exception.status_code, 400)
+
+    async def test_unknown_kind_returns_http_400(self):
+        endpoint = worker.EndpointIn(name="local", kind="smtp", target="mail.example.com", interval=60)
+        with self.assertRaises(worker.HTTPException) as raised:
+            await worker.add_endpoint(endpoint, _=None)
+        self.assertEqual(raised.exception.status_code, 400)
+
 
 class AgentResultValidationTests(unittest.TestCase):
     def test_negative_latency_is_rejected(self):
