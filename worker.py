@@ -36,7 +36,8 @@ ATTEMPTS = max(1, min(5, int(os.getenv("PING_ATTEMPTS", "3"))))
 TIMEOUT = max(1, min(5, int(os.getenv("PING_TIMEOUT_SECONDS", "2"))))
 PORT = int(os.getenv("PORT", "10000"))
 scheduler_task: asyncio.Task | None = None
-last_scheduler_run: str | None = None\nlast_retention_cleanup: datetime | None = None
+last_scheduler_run: str | None = None
+last_retention_cleanup: datetime | None = None
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
@@ -454,10 +455,13 @@ async def prune_expired_history() -> None:
     await sb_request("DELETE", "metric_samples", params={"sampled_at": f"lt.{cutoff}"})
 
 async def check_due_devices():
-    global last_scheduler_run
+    global last_scheduler_run, last_retention_cleanup
     while True:
         try:
             await refresh_workspace_probe_settings()
+            if last_retention_cleanup is None or (datetime.now(timezone.utc) - last_retention_cleanup).total_seconds() >= 21600:
+                await prune_expired_history()
+                last_retention_cleanup = datetime.now(timezone.utc)
             await process_public_jobs()
             rows = await sb_request("GET", "devices", params={"select": "id,host,check_type,check_profile_id,enabled,target_type,interval_seconds,last_checked_at", "enabled": "eq.true", "target_type": "eq.public"})
             now = datetime.now(timezone.utc)
