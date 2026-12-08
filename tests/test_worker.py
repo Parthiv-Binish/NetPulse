@@ -123,7 +123,7 @@ class MultiProtocolCheckTests(unittest.TestCase):
     @patch("worker.dns.resolver.Resolver")
     @patch("worker.validate_public_target", return_value="example.com")
     def test_dns_lookup_success(self, validate_host, resolver_cls):
-        result = worker.check_target("dns", "example.com", {"protocol": "dns", "dns_record_type": "AAAA"})
+        result = worker.check_target("dns", "example.com", {"protocol": "dns", "dns_record_type": "AAAA", "timeout_seconds": 5})
         self.assertTrue(result["success"])
         self.assertEqual(result["packet_loss"], 0)
         resolver_cls.return_value.resolve.assert_called_once_with("example.com", "AAAA", lifetime=5)
