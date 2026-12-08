@@ -21,6 +21,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 import httpx
+import dns.resolver
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
@@ -166,7 +167,11 @@ def check_target(check_type: str, target: str, profile: dict[str, Any] | None = 
             return ping(target, timeout=min(5, timeout))
         if kind == "dns":
             host = validate_public_target(target)
-            socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+            record_type = (profile.get("dns_record_type") or "A").upper()
+            if record_type not in {"A", "AAAA", "CNAME", "MX", "TXT", "NS"}:
+                raise ValueError("Unsupported DNS record type in check profile.")
+            resolver = dns.resolver.Resolver(configure=True)
+            resolver.resolve(host, record_type, lifetime=timeout)
         elif kind == "tcp":
             raw = target.strip()
             if raw.count(":") != 1:
@@ -258,7 +263,7 @@ async def agent_tasks(agent_id: str, authorization: str | None = Header(default=
     for device in rows or []:
         profile = {}
         if device.get("check_profile_id"):
-            profiles = await sb_request("GET", "check_profiles", params={"select": "protocol,interval_seconds,timeout_seconds,request_method,expected_status_min,expected_status_max,enabled", "id": f"eq.{device['check_profile_id']}", "limit": "1"})
+            profiles = await sb_request("GET", "check_profiles", params={"select": "protocol,interval_seconds,timeout_seconds,request_method,expected_status_min,expected_status_max,dns_record_type,enabled", "id": f"eq.{device['check_profile_id']}", "limit": "1"})
             if profiles and profiles[0].get("enabled", True):
                 profile = profiles[0]
         last = device.get("last_checked_at")
@@ -507,7 +512,7 @@ async def check_due_devices():
             for device in rows or []:
                 profile = {}
                 if device.get("check_profile_id"):
-                    profiles = await sb_request("GET", "check_profiles", params={"select": "protocol,interval_seconds,timeout_seconds,request_method,expected_status_min,expected_status_max,enabled", "id": f"eq.{device['check_profile_id']}", "limit": "1"})
+                    profiles = await sb_request("GET", "check_profiles", params={"select": "protocol,interval_seconds,timeout_seconds,request_method,expected_status_min,expected_status_max,dns_record_type,enabled", "id": f"eq.{device['check_profile_id']}", "limit": "1"})
                     if profiles and profiles[0].get("enabled", True):
                         profile = profiles[0]
                 interval = int(profile.get("interval_seconds") or device.get("interval_seconds") or INTERVAL)

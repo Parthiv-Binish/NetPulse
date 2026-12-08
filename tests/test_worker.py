@@ -120,12 +120,13 @@ class MultiProtocolCheckTests(unittest.TestCase):
         self.assertFalse(result["success"])
         self.assertIn("port", result["error"])
 
-    @patch("worker.socket.getaddrinfo")
-    def test_dns_lookup_success(self, mocked_lookup):
-        mocked_lookup.return_value = [(None, None, None, None, ("1.1.1.1", 0))]
-        result = worker.check_target("dns", "1.1.1.1")
+    @patch("worker.dns.resolver.Resolver")
+    @patch("worker.validate_public_target", return_value="example.com")
+    def test_dns_lookup_success(self, validate_host, resolver_cls):
+        result = worker.check_target("dns", "example.com", {"protocol": "dns", "dns_record_type": "AAAA", "timeout_seconds": 5})
         self.assertTrue(result["success"])
         self.assertEqual(result["packet_loss"], 0)
+        resolver_cls.return_value.resolve.assert_called_once_with("example.com", "AAAA", lifetime=5)
 
 
 class HttpCheckTests(unittest.TestCase):
@@ -194,10 +195,11 @@ class TcpCheckTests(unittest.TestCase):
 
 
 class DnsCheckTests(unittest.TestCase):
-    @patch("worker.socket.getaddrinfo")
-    def test_dns_lookup_failure_is_down(self, lookup):
-        lookup.side_effect = OSError("name resolution failed")
-        result = worker.check_target("dns", "1.1.1.1")
+    @patch("worker.dns.resolver.Resolver")
+    @patch("worker.validate_public_target", return_value="example.com")
+    def test_dns_lookup_failure_is_down(self, validate_host, resolver_cls):
+        resolver_cls.return_value.resolve.side_effect = OSError("name resolution failed")
+        result = worker.check_target("dns", "example.com")
         self.assertFalse(result["success"])
         self.assertIn("name resolution failed", result["error"])
 
