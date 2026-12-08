@@ -22,6 +22,7 @@ from urllib.parse import urlparse
 
 import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
 from icmplib import ping as icmp_ping
 
@@ -37,6 +38,8 @@ TIMEOUT = max(1, min(5, int(os.getenv("PING_TIMEOUT_SECONDS", "2"))))
 PORT = int(os.getenv("PORT", "10000"))
 scheduler_task: asyncio.Task | None = None
 last_scheduler_run: str | None = None
+last_retention_cleanup: datetime | None = None
+last_repeat_alert_check: datetime | None = None
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
@@ -152,13 +155,15 @@ def ping(host: str, attempts: int | None = None, timeout: int | None = None) -> 
         "error": None if success else "No ICMP echo reply",
     }
 
-def check_target(check_type: str, target: str) -> dict[str, Any]:
-    """Run one explicitly selected public check with SSRF-safe target validation."""
+def check_target(check_type: str, target: str, profile: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Run a profile-driven public check with SSRF-safe target validation."""
     started = time.perf_counter()
+    profile = profile or {}
     try:
-        kind = (check_type or "ping").lower()
+        kind = (profile.get("protocol") or check_type or "ping").lower()
+        timeout = max(1, min(60, int(profile.get("timeout_seconds") or TIMEOUT)))
         if kind == "ping":
-            return ping(target)
+            return ping(target, timeout=min(5, timeout))
         if kind == "dns":
             host = validate_public_target(target)
             socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
@@ -171,17 +176,22 @@ def check_target(check_type: str, target: str) -> dict[str, Any]:
             if not 1 <= port <= 65535:
                 raise ValueError("TCP port must be between 1 and 65535.")
             host = validate_public_target(host)
-            with socket.create_connection((host, port), timeout=TIMEOUT):
+            with socket.create_connection((host, port), timeout=timeout):
                 pass
         elif kind == "http":
             parsed = urlparse(target)
             if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password:
                 raise ValueError("HTTP target must be a valid http:// or https:// URL.")
             validate_public_target(parsed.hostname)
-            with httpx.Client(timeout=TIMEOUT, follow_redirects=False) as client:
-                response = client.get(target)
-                if response.status_code >= 400:
-                    raise RuntimeError(f"HTTP {response.status_code}")
+            method = (profile.get("request_method") or "GET").upper()
+            if method not in {"GET", "HEAD", "POST"}:
+                raise ValueError("Unsupported HTTP method in check profile.")
+            with httpx.Client(timeout=timeout, follow_redirects=False) as client:
+                response = client.request(method, target)
+                low = int(profile.get("expected_status_min") or 200)
+                high = int(profile.get("expected_status_max") or 399)
+                if not low <= response.status_code <= high:
+                    raise RuntimeError(f"HTTP {response.status_code}; expected {low}-{high}")
         else:
             raise ValueError("Check type must be ping, http, tcp, or dns.")
         return {"success": True, "latency_ms": round((time.perf_counter()-started)*1000, 2), "packet_loss": 0, "error": None}
@@ -196,6 +206,11 @@ async def sb_request(method: str, table: str, *, params: dict[str, str] | None =
         response = await client.request(method, f"{SUPABASE_URL}/rest/v1/{table}", headers=headers, params=params, json=body)
         response.raise_for_status()
         return response.json() if response.content else None
+
+async def authorize_metrics(authorization: str | None = Header(default=None), x_worker_token: str | None = Header(default=None)):
+    token = (authorization.removeprefix("Bearer ").strip() if authorization and authorization.startswith("Bearer ") else x_worker_token or "")
+    if not WORKER_TOKEN or not token or not hmac.compare_digest(token, WORKER_TOKEN):
+        raise HTTPException(status_code=401, detail="Invalid metrics credentials.")
 
 async def authorize(x_worker_token: str | None = Header(default=None)):
     if not WORKER_TOKEN or not x_worker_token or not hmac.compare_digest(x_worker_token, WORKER_TOKEN):
@@ -236,22 +251,27 @@ async def agent_tasks(agent_id: str, authorization: str | None = Header(default=
     await authorize_agent(agent_id, authorization)
     now = datetime.now(timezone.utc)
     await sb_request("PATCH", "monitoring_agents", params={"id": f"eq.{agent_id}"}, body={"status": "online", "last_seen_at": now.isoformat()})
-    rows = await sb_request("GET", "devices", params={"select": "id,host,check_type,interval_seconds,last_checked_at", "agent_id": f"eq.{agent_id}", "target_type": "eq.private", "enabled": "eq.true"})
+    rows = await sb_request("GET", "devices", params={"select": "id,host,check_type,check_profile_id,interval_seconds,last_checked_at", "agent_id": f"eq.{agent_id}", "target_type": "eq.private", "enabled": "eq.true"})
     pending = await sb_request("GET", "ping_jobs", params={"select": "id,device_id", "status": "eq.queued", "order": "created_at.asc", "limit": "100"})
     pending_by_device: dict[str, str] = {row["device_id"]: row["id"] for row in (pending or [])}
     tasks = []
     for device in rows or []:
+        profile = {}
+        if device.get("check_profile_id"):
+            profiles = await sb_request("GET", "check_profiles", params={"select": "protocol,interval_seconds,timeout_seconds,request_method,expected_status_min,expected_status_max,enabled", "id": f"eq.{device['check_profile_id']}", "limit": "1"})
+            if profiles and profiles[0].get("enabled", True):
+                profile = profiles[0]
         last = device.get("last_checked_at")
         due = True
         if last:
             try:
                 elapsed = (now - datetime.fromisoformat(last.replace("Z", "+00:00"))).total_seconds()
-                due = elapsed >= int(device.get("interval_seconds") or INTERVAL)
+                due = elapsed >= int(profile.get("interval_seconds") or device.get("interval_seconds") or INTERVAL)
             except (ValueError, TypeError):
                 pass
         job_id = pending_by_device.get(device["id"])
         if due or job_id:
-            task = {"device_id": device["id"], "host": device["host"], "check_type": device.get("check_type") or "ping"}
+            task = {"device_id": device["id"], "host": device["host"], "check_type": device.get("check_type") or "ping", "profile": profile}
             if job_id:
                 task["job_id"] = job_id
             tasks.append(task)
@@ -284,39 +304,72 @@ async def agent_results(result: AgentResult, authorization: str | None = Header(
     await update_incident_state(result.device_id, result.success, checked_at)
     return {"accepted": True}
 
-async def notify_event(event: str, device_id: str, title: str, checked_at: str) -> None:
-    """Send optional HTTPS JSON alerts; delivery failures never stop monitoring."""
-    if NTFY_TOPIC:
-        if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", NTFY_TOPIC):
-            print("NetPulse ntfy skipped: invalid topic.")
-        else:
-            ntfy_parsed=urlparse(NTFY_SERVER_URL)
-            if ntfy_parsed.scheme=="https" and ntfy_parsed.hostname:
-                try:
-                    async with httpx.AsyncClient(timeout=5) as client:
-                        response=await client.post(f"{NTFY_SERVER_URL}/{NTFY_TOPIC}",content=f"NetPulse {event}: {title} (device {device_id}) at {checked_at}",headers={"Title":f"NetPulse {event.replace('_',' ').title()}","Priority":"high" if event=="incident_opened" else "default"})
-                        response.raise_for_status()
-                except Exception as exc: print(f"NetPulse ntfy delivery failed: {type(exc).__name__}")
-    if not ALERT_WEBHOOK_URL:
-        return
-    parsed = urlparse(ALERT_WEBHOOK_URL)
-    if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
-        print("NetPulse alert webhook skipped: URL must be HTTPS without embedded credentials.")
-        return
-    payload = {
-        "text": f"NetPulse {event}: {title} (device {device_id}) at {checked_at}",
-        "event": event,
-        "device_id": device_id,
-        "title": title,
-        "checked_at": checked_at,
-        "service": "netpulse",
-    }
-    try:
-        async with httpx.AsyncClient(timeout=5) as client:
-            response = await client.post(ALERT_WEBHOOK_URL, json=payload)
-            response.raise_for_status()
-    except Exception as exc:
-        print(f"NetPulse alert delivery failed: {type(exc).__name__}")
+async def notify_event(event: str, device_id: str, title: str, checked_at: str, policy_id: str | None = None) -> None:
+    """Deliver alerts through enabled database channels; delivery never blocks monitoring."""
+    message = f"NetPulse {event}: {title} (device {device_id}) at {checked_at}"
+    payload = {"text": message, "event": event, "device_id": device_id, "title": title, "checked_at": checked_at, "service": "netpulse"}
+    routed = False
+    channel_params = {"select": "id,name,provider,destination,secret_env_key,enabled", "enabled": "eq.true", "limit": "100"}
+    if policy_id:
+        links = await sb_request("GET", "alert_policy_channels", params={"select": "channel_id", "policy_id": f"eq.{policy_id}"})
+        channel_ids = [row["channel_id"] for row in (links or []) if row.get("channel_id")]
+        if channel_ids:
+            channel_params["id"] = "in.(" + ",".join(channel_ids) + ")"
+            routed = True
+    channels = await sb_request("GET", "notification_channels", params=channel_params)
+    configured = False
+    for channel in channels or []:
+        provider = channel.get("provider")
+        secret_key = channel.get("secret_env_key")
+        destination = os.getenv(secret_key, "") if secret_key else ""
+        try:
+            if provider == "ntfy":
+                topic = destination.strip()
+                if not topic or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", topic):
+                    print(f"NetPulse channel {channel.get('name')}: ntfy topic must come from its configured secret environment variable.")
+                    continue
+                server = urlparse(NTFY_SERVER_URL)
+                if server.scheme != "https" or not server.hostname or not validate_public_target(server.hostname):
+                    continue
+                async with httpx.AsyncClient(timeout=5, follow_redirects=False) as client:
+                    response = await client.post(f"{NTFY_SERVER_URL.rstrip('/')}/{topic}", content=message, headers={"Title": f"NetPulse {event.replace('_',' ').title()}", "Priority": "high" if event == "incident_opened" else "default"})
+                    response.raise_for_status()
+                configured = True
+            elif provider in {"webhook", "slack", "discord"}:
+                parsed = urlparse(destination)
+                if not destination or parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+                    print(f"NetPulse channel {channel.get('name')}: destination must be HTTPS without embedded credentials.")
+                    continue
+                validate_public_target(parsed.hostname)
+                body = {"content": message} if provider == "discord" else payload
+                async with httpx.AsyncClient(timeout=5, follow_redirects=False) as client:
+                    response = await client.post(destination, json=body)
+                    response.raise_for_status()
+                configured = True
+            else:
+                print(f"NetPulse channel {channel.get('name')}: provider {provider} is not enabled by this worker build.")
+        except Exception as exc:
+            print(f"NetPulse channel {channel.get('name')} delivery failed: {type(exc).__name__}")
+    # Backward-compatible environment variables remain available during migration.
+    if not configured and not routed and NTFY_TOPIC:
+        if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", NTFY_TOPIC):
+            try:
+                async with httpx.AsyncClient(timeout=5, follow_redirects=False) as client:
+                    response = await client.post(f"{NTFY_SERVER_URL.rstrip('/')}/{NTFY_TOPIC}", content=message, headers={"Title": f"NetPulse {event.replace('_',' ').title()}", "Priority": "high" if event == "incident_opened" else "default"})
+                    response.raise_for_status()
+            except Exception as exc:
+                print(f"NetPulse ntfy delivery failed: {type(exc).__name__}")
+    if not configured and not routed and ALERT_WEBHOOK_URL:
+        parsed = urlparse(ALERT_WEBHOOK_URL)
+        try:
+            if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+                raise ValueError("Webhook URL must be HTTPS without embedded credentials.")
+            validate_public_target(parsed.hostname)
+            async with httpx.AsyncClient(timeout=5, follow_redirects=False) as client:
+                response = await client.post(ALERT_WEBHOOK_URL, json=payload)
+                response.raise_for_status()
+        except Exception as exc:
+            print(f"NetPulse alert webhook failed: {type(exc).__name__}")
 
 
 async def is_in_maintenance(device_id: str, checked_at: str) -> bool:
@@ -345,36 +398,59 @@ async def is_in_maintenance(device_id: str, checked_at: str) -> bool:
 
 
 async def update_incident_state(device_id: str, success: bool, checked_at: str):
-    """Debounce transient packet loss; recover both open and acknowledged incidents."""
+    """Apply persisted check-profile and alert-policy thresholds to incident transitions."""
     active = await sb_request(
         "GET", "incidents",
-        params={"select": "id,status", "device_id": f"eq.{device_id}", "status": "in.(open,acknowledged)", "limit": "1"},
+        params={"select": "id,status,alert_policy_id", "device_id": f"eq.{device_id}", "status": "in.(open,acknowledged)", "limit": "1"},
     )
+    device_rows = await sb_request("GET", "devices", params={"select": "check_profile_id,environment", "id": f"eq.{device_id}", "limit": "1"})
+    device = (device_rows or [{}])[0]
+    profile = {}
+    if device.get("check_profile_id"):
+        profile_rows = await sb_request("GET", "check_profiles", params={"select": "failure_threshold,recovery_threshold,enabled", "id": f"eq.{device['check_profile_id']}", "limit": "1"})
+        if profile_rows and profile_rows[0].get("enabled", True):
+            profile = profile_rows[0]
+    policies = await sb_request("GET", "alert_policies", params={"select": "id,failure_threshold,recovery_threshold,severity,applies_to_environment,repeat_interval_seconds", "enabled": "eq.true", "order": "created_at.asc", "limit": "100"})
+    policy = next((p for p in (policies or []) if not p.get("applies_to_environment") or p.get("applies_to_environment") == device.get("environment")), {})
+    fail_threshold = max(1, min(20, int(policy.get("failure_threshold") or profile.get("failure_threshold") or 3)))
+    recovery_threshold = max(1, min(20, int(policy.get("recovery_threshold") or profile.get("recovery_threshold") or 1)))
     if success:
         if active:
-            await sb_request(
-                "PATCH", "incidents",
-                params={"device_id": f"eq.{device_id}", "status": "in.(open,acknowledged)"},
-                body={"status": "resolved", "resolved_at": checked_at},
-            )
-            await notify_event("recovered", device_id, "Target reachable again", checked_at)
+            recent_successes = await sb_request("GET", "ping_results", params={"select": "success", "device_id": f"eq.{device_id}", "order": "checked_at.desc", "limit": str(recovery_threshold)})
+            recovered = len(recent_successes or []) >= recovery_threshold and all(row.get("success") is True for row in recent_successes[:recovery_threshold])
+            if recovered:
+                await sb_request("PATCH", "incidents", params={"device_id": f"eq.{device_id}", "status": "in.(open,acknowledged)"}, body={"status": "resolved", "resolved_at": checked_at})
+                await notify_event("recovered", device_id, "Target reachable again", checked_at, active[0].get("alert_policy_id"))
         return
-    # Planned maintenance suppresses new incidents for the device or its location.
-    # Probe results are still recorded so operators retain a complete audit trail.
     if await is_in_maintenance(device_id, checked_at):
         return
-    # Require three consecutive failed checks, matching the project's incident threshold.
-    recent = await sb_request(
-        "GET", "ping_results",
-        params={"select": "success", "device_id": f"eq.{device_id}", "order": "checked_at.desc", "limit": "3"},
-    )
-    consecutive_failures = len(recent or []) >= 3 and all(row.get("success") is False for row in recent[:3])
+    recent = await sb_request("GET", "ping_results", params={"select": "success", "device_id": f"eq.{device_id}", "order": "checked_at.desc", "limit": str(fail_threshold)})
+    consecutive_failures = len(recent or []) >= fail_threshold and all(row.get("success") is False for row in recent[:fail_threshold])
     if consecutive_failures and not active:
-        await sb_request(
-            "POST", "incidents",
-            body={"device_id": device_id, "title": "Monitor check failed", "severity": "critical", "status": "open", "started_at": checked_at},
-        )
-        await notify_event("incident_opened", device_id, "Monitor check failed", checked_at)
+        severity = "warning" if policy.get("severity") == "info" else (policy.get("severity") or "critical")
+        await sb_request("POST", "incidents", body={"device_id": device_id, "alert_policy_id": policy.get("id"), "title": "Monitor check failed", "severity": severity if severity in {"warning", "critical"} else "critical", "status": "open", "started_at": checked_at, "last_notified_at": checked_at, "source": "probe"})
+        await notify_event("incident_opened", device_id, "Monitor check failed", checked_at, policy.get("id"))
+
+async def process_repeat_alerts() -> None:
+    """Re-notify active incidents at the repeat cadence defined by their policy."""
+    rows = await sb_request("GET", "incidents", params={"select": "id,device_id,title,last_notified_at,alert_policy_id", "status": "in.(open,acknowledged)", "alert_policy_id": "not.is.null", "limit": "200"})
+    now = datetime.now(timezone.utc)
+    for incident in rows or []:
+        policies = await sb_request("GET", "alert_policies", params={"select": "repeat_interval_seconds,enabled", "id": f"eq.{incident['alert_policy_id']}", "limit": "1"})
+        if not policies or not policies[0].get("enabled", True):
+            continue
+        interval = max(60, min(604800, int(policies[0].get("repeat_interval_seconds") or 1800)))
+        last = incident.get("last_notified_at")
+        if last:
+            try:
+                elapsed = (now - datetime.fromisoformat(last.replace("Z", "+00:00"))).total_seconds()
+                if elapsed < interval:
+                    continue
+            except (ValueError, TypeError):
+                pass
+        checked = now.isoformat()
+        await notify_event("incident_reminder", incident["device_id"], incident.get("title") or "Active incident", checked, incident.get("alert_policy_id"))
+        await sb_request("PATCH", "incidents", params={"id": f"eq.{incident['id']}", "status": "in.(open,acknowledged)"}, body={"last_notified_at": checked})
 
 async def process_public_jobs():
     jobs = await sb_request("GET", "ping_jobs", params={"select": "id,device_id", "status": "eq.queued", "order": "created_at.asc", "limit": "100"})
@@ -406,25 +482,45 @@ async def refresh_workspace_probe_settings() -> None:
         TIMEOUT = max(1, min(5, int(rows[0].get("ping_timeout_seconds") or 2)))
 
 
+async def prune_expired_history() -> None:
+    """Enforce the workspace retention setting for high-volume time-series tables."""
+    settings = await sb_request("GET", "organization_settings", params={"select": "history_retention_days", "order": "created_at.asc", "limit": "1"})
+    days = max(1, min(3650, int((settings or [{}])[0].get("history_retention_days") or 30)))
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+    await sb_request("DELETE", "ping_results", params={"checked_at": f"lt.{cutoff}"})
+    await sb_request("DELETE", "metric_samples", params={"sampled_at": f"lt.{cutoff}"})
+
 async def check_due_devices():
-    global last_scheduler_run
+    global last_scheduler_run, last_retention_cleanup, last_repeat_alert_check
     while True:
         try:
             await refresh_workspace_probe_settings()
+            if last_retention_cleanup is None or (datetime.now(timezone.utc) - last_retention_cleanup).total_seconds() >= 21600:
+                await prune_expired_history()
+                last_retention_cleanup = datetime.now(timezone.utc)
             await process_public_jobs()
-            rows = await sb_request("GET", "devices", params={"select": "id,host,check_type,enabled,target_type,interval_seconds,last_checked_at", "enabled": "eq.true", "target_type": "eq.public"})
+            if last_repeat_alert_check is None or (datetime.now(timezone.utc) - last_repeat_alert_check).total_seconds() >= 30:
+                await process_repeat_alerts()
+                last_repeat_alert_check = datetime.now(timezone.utc)
+            rows = await sb_request("GET", "devices", params={"select": "id,host,check_type,check_profile_id,enabled,target_type,interval_seconds,last_checked_at", "enabled": "eq.true", "target_type": "eq.public"})
             now = datetime.now(timezone.utc)
             for device in rows or []:
+                profile = {}
+                if device.get("check_profile_id"):
+                    profiles = await sb_request("GET", "check_profiles", params={"select": "protocol,interval_seconds,timeout_seconds,request_method,expected_status_min,expected_status_max,enabled", "id": f"eq.{device['check_profile_id']}", "limit": "1"})
+                    if profiles and profiles[0].get("enabled", True):
+                        profile = profiles[0]
+                interval = int(profile.get("interval_seconds") or device.get("interval_seconds") or INTERVAL)
                 last = device.get("last_checked_at")
                 if last:
                     try:
                         elapsed = (now - datetime.fromisoformat(last.replace("Z", "+00:00"))).total_seconds()
-                        if elapsed < int(device.get("interval_seconds") or INTERVAL):
+                        if elapsed < interval:
                             continue
                     except (ValueError, TypeError):
                         pass
                 try:
-                    result = await asyncio.to_thread(check_target, device.get("check_type") or "ping", device["host"])
+                    result = await asyncio.to_thread(check_target, device.get("check_type") or "ping", device["host"], profile)
                 except ValueError as exc:
                     result = {"success": False, "latency_ms": None, "packet_loss": 100, "error": str(exc)}
                 checked = datetime.now(timezone.utc).isoformat()
@@ -435,6 +531,44 @@ async def check_due_devices():
         except Exception as exc:  # keep the scheduler alive; do not leak secrets
             print(f"NetPulse scheduler error: {type(exc).__name__}: {exc}")
         await asyncio.sleep(min(INTERVAL, 2))
+
+
+def render_prometheus_metrics(definitions: list[dict[str, Any]], samples: list[dict[str, Any]], device_count: int = 0, active_incidents: int = 0) -> str:
+    """Render registered samples as Prometheus text exposition format."""
+    lines = [ "# HELP netpulse_monitored_devices Number of monitored devices.", "# TYPE netpulse_monitored_devices gauge", f"netpulse_monitored_devices {int(device_count)}",
+              "# HELP netpulse_active_incidents Number of open or acknowledged incidents.", "# TYPE netpulse_active_incidents gauge", f"netpulse_active_incidents {int(active_incidents)}" ]
+    by_id = {row["id"]: row for row in definitions if row.get("id") and row.get("metric_key")}
+    emitted: set[str] = set()
+    for sample in samples:
+        definition = by_id.get(sample.get("metric_id"))
+        if not definition:
+            continue
+        key = re.sub(r"[^a-zA-Z0-9_:]", "_", definition["metric_key"])
+        if not key or not re.match(r"^[a-zA-Z_:]", key):
+            continue
+        if key not in emitted:
+            help_text = str(definition.get("description") or definition.get("display_name") or key).replace("\\", "\\\\").replace("\n", " ")
+            metric_type = definition.get("metric_type") if definition.get("metric_type") in {"counter", "gauge"} else "gauge"
+            lines.extend([f"# HELP {key} {help_text}", f"# TYPE {key} {metric_type}"])
+            emitted.add(key)
+        labels = sample.get("device_id")
+        suffix = f'{{device_id="{labels}"}}' if labels else ""
+        try:
+            value = float(sample["value"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        lines.append(f"{key}{suffix} {value:g}")
+    return "\n".join(lines) + "\n"
+
+
+@app.get("/metrics", response_class=PlainTextResponse)
+async def prometheus_metrics(_=Depends(authorize_metrics)):
+    definitions = await sb_request("GET", "metric_catalog", params={"select": "id,metric_key,display_name,description,metric_type", "enabled": "eq.true", "limit": "500"})
+    samples = await sb_request("GET", "metric_samples", params={"select": "metric_id,device_id,value,sampled_at", "order": "sampled_at.desc", "limit": "1000"})
+    devices = await sb_request("GET", "devices", params={"select": "id", "limit": "10000"})
+    incidents = await sb_request("GET", "incidents", params={"select": "id", "status": "in.(open,acknowledged)", "limit": "10000"})
+    body = render_prometheus_metrics(definitions or [], samples or [], len(devices or []), len(incidents or []))
+    return PlainTextResponse(body, media_type="text/plain; version=0.0.4; charset=utf-8")
 
 
 # PDF-compatible API routes. All management/report routes require X-Worker-Token.
@@ -517,7 +651,21 @@ async def agent_health(metrics:AgentHealth,authorization:str|None=Header(default
     await authorize_agent(metrics.agent_id,authorization)
     captured=(metrics.captured_at or datetime.now(timezone.utc)).isoformat()
     await sb_request("PATCH","monitoring_agents",params={"id":f"eq.{metrics.agent_id}"},body={"status":"online","last_seen_at":captured,"hostname":metrics.hostname,"platform":metrics.platform,"cpu_percent":metrics.cpu_percent,"memory_percent":metrics.memory_percent,"disk_percent":metrics.disk_percent,"network_sent_bytes":metrics.network_sent_bytes,"network_recv_bytes":metrics.network_recv_bytes,"health_updated_at":captured})
-    return {"accepted":True,"captured_at":captured}
+    # Persist host telemetry only for metric definitions that an administrator has registered.
+    metric_values = {
+        "host.cpu.percent": metrics.cpu_percent,
+        "host.memory.percent": metrics.memory_percent,
+        "host.disk.percent": metrics.disk_percent,
+        "host.network.sent_bytes": metrics.network_sent_bytes,
+        "host.network.received_bytes": metrics.network_recv_bytes,
+    }
+    definitions = await sb_request("GET", "metric_catalog", params={"select": "id,metric_key", "enabled": "eq.true", "limit": "500"})
+    by_key = {row["metric_key"]: row["id"] for row in definitions or []}
+    samples = [{"metric_id": by_key[key], "agent_id": metrics.agent_id, "sampled_at": captured, "value": value, "source": "agent"}
+               for key, value in metric_values.items() if key in by_key]
+    if samples:
+        await sb_request("POST", "metric_samples", body=samples)
+    return {"accepted":True,"captured_at":captured,"metrics_persisted":len(samples)}
 
 if __name__ == "__main__":
     import uvicorn

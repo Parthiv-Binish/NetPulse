@@ -69,6 +69,19 @@ class EndpointRouteValidationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(raised.exception.status_code, 400)
 
 
+class PrometheusExportTests(unittest.TestCase):
+    def test_registered_samples_render_in_prometheus_text_format(self):
+        output = worker.render_prometheus_metrics(
+            [{"id": "metric-1", "metric_key": "host.cpu.percent", "display_name": "CPU", "metric_type": "gauge"}],
+            [{"metric_id": "metric-1", "device_id": "device-1", "value": 42.5}],
+            device_count=2,
+            active_incidents=1,
+        )
+        self.assertIn("netpulse_monitored_devices 2", output)
+        self.assertIn("netpulse_active_incidents 1", output)
+        self.assertIn("# TYPE host_cpu_percent gauge", output)
+        self.assertIn('host_cpu_percent{device_id="device-1"} 42.5', output)
+
 class AgentResultValidationTests(unittest.TestCase):
     def test_negative_latency_is_rejected(self):
         with self.assertRaises(ValidationError):
@@ -121,20 +134,42 @@ class HttpCheckTests(unittest.TestCase):
     def test_http_2xx_is_success(self, validate_host, client_cls):
         response = SimpleNamespace(status_code=204)
         client = client_cls.return_value.__enter__.return_value
-        client.get.return_value = response
+        client.request.return_value = response
         result = worker.check_target("http", "https://example.com/health")
         self.assertTrue(result["success"])
         validate_host.assert_called_once_with("example.com")
-        client.get.assert_called_once_with("https://example.com/health")
+        client.request.assert_called_once_with("GET", "https://example.com/health")
 
     @patch("worker.httpx.Client")
     @patch("worker.validate_public_target")
     def test_http_5xx_is_failure(self, validate_host, client_cls):
         response = SimpleNamespace(status_code=503)
-        client_cls.return_value.__enter__.return_value.get.return_value = response
+        client_cls.return_value.__enter__.return_value.request.return_value = response
         result = worker.check_target("http", "https://example.com/health")
         self.assertFalse(result["success"])
         self.assertIn("HTTP 503", result["error"])
+
+    @patch("worker.httpx.Client")
+    @patch("worker.validate_public_target")
+    def test_http_profile_controls_method_and_expected_status(self, validate_host, client_cls):
+        client = client_cls.return_value.__enter__.return_value
+        client.request.return_value = SimpleNamespace(status_code=204)
+        result = worker.check_target("http", "https://example.com/health", {
+            "protocol": "http", "timeout_seconds": 9, "request_method": "HEAD",
+            "expected_status_min": 200, "expected_status_max": 204
+        })
+        self.assertTrue(result["success"])
+        client.request.assert_called_once_with("HEAD", "https://example.com/health")
+
+    @patch("worker.httpx.Client")
+    @patch("worker.validate_public_target")
+    def test_http_profile_rejects_status_outside_configured_range(self, validate_host, client_cls):
+        client_cls.return_value.__enter__.return_value.request.return_value = SimpleNamespace(status_code=503)
+        result = worker.check_target("http", "https://example.com/health", {
+            "protocol": "http", "expected_status_min": 200, "expected_status_max": 299
+        })
+        self.assertFalse(result["success"])
+        self.assertIn("expected 200-299", result["error"])
 
     def test_http_embedded_credentials_rejected(self):
         result = worker.check_target("http", "https://user:pass@example.com/")

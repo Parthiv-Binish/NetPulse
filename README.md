@@ -152,3 +152,19 @@ Apply `supabase/migrations/008_agent_host_health.sql` after migration 007 before
 The Render worker exposes token-protected endpoints: `GET/POST /api/endpoints`, `DELETE /api/endpoints/{id}`, `GET /api/endpoints/{id}/history`, `GET /api/incidents`, `POST /api/incidents/{id}/ack`, and `GET /api/report.csv`. Supply `X-Worker-Token: <WORKER_TOKEN>`. These are server/admin integration routes, not browser-public routes. Interactive API docs are at `/docs`.
 
 See [docs/REFERENCES.md](docs/REFERENCES.md) for all reference repositories and tools linked in the PDF.
+
+
+## Enterprise observability model
+
+The enterprise extension adds database-backed master data and operational workflows without replacing the existing stack. See [Enterprise data model](docs/ENTERPRISE_DATA_MODEL.md) for the full schema, RLS model, workflow and reference-project mapping.
+
+- **Inventory:** device groups, tags, check profiles, environments, criticality, ownership and service dependencies.
+- **Alerting:** configurable alert policies, incident debounce/recovery thresholds and notification channel metadata.
+- **Metrics:** metric catalog and time-series samples; agent CPU, RAM, disk and network telemetry is persisted when matching definitions exist. Prometheus can scrape the authenticated worker `/metrics` endpoint using `WORKER_TOKEN` as a Bearer token.
+- **Dashboards:** persisted dashboard and panel definitions with JSON query/layout configuration, rendered from live Supabase inventory, incident, dependency, check-history and metric data at `/dashboards`.
+- **Governance:** oldest-confirmed-account first-admin bootstrap, admin-managed membership roles, last-admin protection, RLS on all new tables, and database-triggered audit history.
+- **Master data:** use the authenticated **Master data** workspace. It has real database entry/edit/delete forms and empty states; migrations do not seed demo records.
+
+Notification credentials are never stored in Postgres. Put the secret value in Render and store only its environment-variable name in notification_channels.secret_env_key. The current worker supports ntfy, generic HTTPS webhooks, Slack incoming webhooks and Discord webhooks; email delivery is not yet implemented.
+
+Apply migrations 009 through 018 after the existing migrations. Only the oldest confirmed Auth account can bootstrap itself as workspace admin while organization_members is empty; subsequent membership changes require an existing admin.
