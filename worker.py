@@ -152,13 +152,15 @@ def ping(host: str, attempts: int | None = None, timeout: int | None = None) -> 
         "error": None if success else "No ICMP echo reply",
     }
 
-def check_target(check_type: str, target: str) -> dict[str, Any]:
-    """Run one explicitly selected public check with SSRF-safe target validation."""
+def check_target(check_type: str, target: str, profile: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Run a profile-driven public check with SSRF-safe target validation."""
     started = time.perf_counter()
+    profile = profile or {}
     try:
-        kind = (check_type or "ping").lower()
+        kind = (profile.get("protocol") or check_type or "ping").lower()
+        timeout = max(1, min(60, int(profile.get("timeout_seconds") or TIMEOUT)))
         if kind == "ping":
-            return ping(target)
+            return ping(target, timeout=min(5, timeout))
         if kind == "dns":
             host = validate_public_target(target)
             socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
@@ -171,17 +173,22 @@ def check_target(check_type: str, target: str) -> dict[str, Any]:
             if not 1 <= port <= 65535:
                 raise ValueError("TCP port must be between 1 and 65535.")
             host = validate_public_target(host)
-            with socket.create_connection((host, port), timeout=TIMEOUT):
+            with socket.create_connection((host, port), timeout=timeout):
                 pass
         elif kind == "http":
             parsed = urlparse(target)
             if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password:
                 raise ValueError("HTTP target must be a valid http:// or https:// URL.")
             validate_public_target(parsed.hostname)
-            with httpx.Client(timeout=TIMEOUT, follow_redirects=False) as client:
-                response = client.get(target)
-                if response.status_code >= 400:
-                    raise RuntimeError(f"HTTP {response.status_code}")
+            method = (profile.get("request_method") or "GET").upper()
+            if method not in {"GET", "HEAD", "POST"}:
+                raise ValueError("Unsupported HTTP method in check profile.")
+            with httpx.Client(timeout=timeout, follow_redirects=False) as client:
+                response = client.request(method, target)
+                low = int(profile.get("expected_status_min") or 200)
+                high = int(profile.get("expected_status_max") or 399)
+                if not low <= response.status_code <= high:
+                    raise RuntimeError(f"HTTP {response.status_code}; expected {low}-{high}")
         else:
             raise ValueError("Check type must be ping, http, tcp, or dns.")
         return {"success": True, "latency_ms": round((time.perf_counter()-started)*1000, 2), "packet_loss": 0, "error": None}
@@ -345,35 +352,37 @@ async def is_in_maintenance(device_id: str, checked_at: str) -> bool:
 
 
 async def update_incident_state(device_id: str, success: bool, checked_at: str):
-    """Debounce transient packet loss; recover both open and acknowledged incidents."""
+    """Apply persisted check-profile and alert-policy thresholds to incident transitions."""
     active = await sb_request(
         "GET", "incidents",
         params={"select": "id,status", "device_id": f"eq.{device_id}", "status": "in.(open,acknowledged)", "limit": "1"},
     )
+    device_rows = await sb_request("GET", "devices", params={"select": "check_profile_id,environment", "id": f"eq.{device_id}", "limit": "1"})
+    device = (device_rows or [{}])[0]
+    profile = {}
+    if device.get("check_profile_id"):
+        profile_rows = await sb_request("GET", "check_profiles", params={"select": "failure_threshold,recovery_threshold,enabled", "id": f"eq.{device['check_profile_id']}", "limit": "1"})
+        if profile_rows and profile_rows[0].get("enabled", True):
+            profile = profile_rows[0]
+    policies = await sb_request("GET", "alert_policies", params={"select": "failure_threshold,recovery_threshold,severity,applies_to_environment", "enabled": "eq.true", "order": "created_at.asc", "limit": "100"})
+    policy = next((p for p in (policies or []) if not p.get("applies_to_environment") or p.get("applies_to_environment") == device.get("environment")), {})
+    fail_threshold = max(1, min(20, int(policy.get("failure_threshold") or profile.get("failure_threshold") or 3)))
+    recovery_threshold = max(1, min(20, int(policy.get("recovery_threshold") or profile.get("recovery_threshold") or 1)))
     if success:
         if active:
-            await sb_request(
-                "PATCH", "incidents",
-                params={"device_id": f"eq.{device_id}", "status": "in.(open,acknowledged)"},
-                body={"status": "resolved", "resolved_at": checked_at},
-            )
-            await notify_event("recovered", device_id, "Target reachable again", checked_at)
+            recent_successes = await sb_request("GET", "ping_results", params={"select": "success", "device_id": f"eq.{device_id}", "order": "checked_at.desc", "limit": str(recovery_threshold)})
+            recovered = len(recent_successes or []) >= recovery_threshold and all(row.get("success") is True for row in recent_successes[:recovery_threshold])
+            if recovered:
+                await sb_request("PATCH", "incidents", params={"device_id": f"eq.{device_id}", "status": "in.(open,acknowledged)"}, body={"status": "resolved", "resolved_at": checked_at})
+                await notify_event("recovered", device_id, "Target reachable again", checked_at)
         return
-    # Planned maintenance suppresses new incidents for the device or its location.
-    # Probe results are still recorded so operators retain a complete audit trail.
     if await is_in_maintenance(device_id, checked_at):
         return
-    # Require three consecutive failed checks, matching the project's incident threshold.
-    recent = await sb_request(
-        "GET", "ping_results",
-        params={"select": "success", "device_id": f"eq.{device_id}", "order": "checked_at.desc", "limit": "3"},
-    )
-    consecutive_failures = len(recent or []) >= 3 and all(row.get("success") is False for row in recent[:3])
+    recent = await sb_request("GET", "ping_results", params={"select": "success", "device_id": f"eq.{device_id}", "order": "checked_at.desc", "limit": str(fail_threshold)})
+    consecutive_failures = len(recent or []) >= fail_threshold and all(row.get("success") is False for row in recent[:fail_threshold])
     if consecutive_failures and not active:
-        await sb_request(
-            "POST", "incidents",
-            body={"device_id": device_id, "title": "Monitor check failed", "severity": "critical", "status": "open", "started_at": checked_at},
-        )
+        severity = policy.get("severity") or "critical"
+        await sb_request("POST", "incidents", body={"device_id": device_id, "title": "Monitor check failed", "severity": severity if severity in {"warning", "critical"} else "critical", "status": "open", "started_at": checked_at, "source": "probe"})
         await notify_event("incident_opened", device_id, "Monitor check failed", checked_at)
 
 async def process_public_jobs():
@@ -412,19 +421,25 @@ async def check_due_devices():
         try:
             await refresh_workspace_probe_settings()
             await process_public_jobs()
-            rows = await sb_request("GET", "devices", params={"select": "id,host,check_type,enabled,target_type,interval_seconds,last_checked_at", "enabled": "eq.true", "target_type": "eq.public"})
+            rows = await sb_request("GET", "devices", params={"select": "id,host,check_type,check_profile_id,enabled,target_type,interval_seconds,last_checked_at", "enabled": "eq.true", "target_type": "eq.public"})
             now = datetime.now(timezone.utc)
             for device in rows or []:
+                profile = {}
+                if device.get("check_profile_id"):
+                    profiles = await sb_request("GET", "check_profiles", params={"select": "protocol,interval_seconds,timeout_seconds,request_method,expected_status_min,expected_status_max,enabled", "id": f"eq.{device['check_profile_id']}", "limit": "1"})
+                    if profiles and profiles[0].get("enabled", True):
+                        profile = profiles[0]
+                interval = int(profile.get("interval_seconds") or device.get("interval_seconds") or INTERVAL)
                 last = device.get("last_checked_at")
                 if last:
                     try:
                         elapsed = (now - datetime.fromisoformat(last.replace("Z", "+00:00"))).total_seconds()
-                        if elapsed < int(device.get("interval_seconds") or INTERVAL):
+                        if elapsed < interval:
                             continue
                     except (ValueError, TypeError):
                         pass
                 try:
-                    result = await asyncio.to_thread(check_target, device.get("check_type") or "ping", device["host"])
+                    result = await asyncio.to_thread(check_target, device.get("check_type") or "ping", device["host"], profile)
                 except ValueError as exc:
                     result = {"success": False, "latency_ms": None, "packet_loss": 100, "error": str(exc)}
                 checked = datetime.now(timezone.utc).isoformat()
