@@ -77,12 +77,18 @@ export default function MasterDataPage(){
  useEffect(()=>{void load();},[load]);
  useEffect(()=>{setDraft({...defaults[active]});setEditing(null);setNotice("");},[active]);
  const visible=useMemo(()=> (rows[active]||[]).filter(row=>JSON.stringify(row).toLowerCase().includes(search.toLowerCase())),[rows,active,search]);
- const fields=config.key==="dependencies"?config.fields.map(f=>({...f,options:devices.map(d=>({label:d.name+" · "+d.host,value:d.id}))})):config.fields;
+ const fields=config.fields.map(f=>{
+  if(config.key==="dependencies"&&(f.key==="service_device_id"||f.key==="dependency_device_id"))return {...f,options:devices.map(d=>({label:d.name+" · "+d.host,value:d.id}))};
+  if(config.key==="groups"&&f.key==="parent_id")return {...f,options:(rows.groups||[]).filter(r=>r.id!==editing).map(r=>({label:r.name,value:r.id}))};
+  if(config.key==="panels"&&f.key==="dashboard_id")return {...f,options:(rows.dashboards||[]).map(r=>({label:r.name,value:r.id}))};
+  return f;
+ });
  function edit(row:Record<string,any>){setEditing(String(row.id));const copy={...defaults[active]};for(const f of config.fields)copy[f.key]=row[f.key]??(f.kind==="boolean"?false:"");setDraft(copy);setNotice("");}
  async function save(e:FormEvent){e.preventDefault();if(!sb)return;setBusy(true);setError("");setNotice("");
   const payload:Record<string,any>={};
   for(const f of config.fields){const raw=draft[f.key];if(raw===""||raw===undefined){if(f.kind==="number")payload[f.key]=null;else if(f.kind!=="boolean"&&f.required){setError(f.label+" is required.");setBusy(false);return;}else if(f.kind!=="boolean")payload[f.key]=null;continue;}
-   payload[f.key]=f.kind==="number"?Number(raw):raw;
+   if(f.kind==="json"){try{payload[f.key]=JSON.parse(String(raw));}catch{setError(f.label+" must be valid JSON.");setBusy(false);return;}}
+   else payload[f.key]=f.kind==="number"?Number(raw):raw;
   }
   const {data:{user}}=await sb.auth.getUser();if(config.table!=="device_groups"&&config.table!=="device_tags"&&config.table!=="service_dependencies")payload.created_by=user?.id;
   const query=editing?sb.from(config.table).update(payload).eq("id",editing):sb.from(config.table).insert(payload);
@@ -98,7 +104,7 @@ export default function MasterDataPage(){
    <div className="md-panel md-editor"><div className="md-panel-head"><div><span className="md-kicker">DATA ENTRY</span><h2>{editing?"Edit":"Create"} {config.title.slice(0,-1)||config.title}</h2><p>{config.description}</p></div></div>
     {!canEdit&&role&&<div className="md-notice">Read-only for your role. {config.admin?"Only workspace admins can change this configuration.":"Operators or admins can edit this table."}</div>}
     <form onSubmit={save} className="md-form">{fields.map(f=><label key={f.key} className={f.kind==="textarea"?"wide":""}><span>{f.label}{f.required?" *":""}</span>
-      {f.kind==="textarea"?<textarea value={String(draft[f.key]??"")} onChange={e=>setDraft(p=>({...p,[f.key]:e.target.value}))} disabled={!canEdit||busy}/>:f.kind==="boolean"?<input type="checkbox" checked={Boolean(draft[f.key])} onChange={e=>setDraft(p=>({...p,[f.key]:e.target.checked}))} disabled={!canEdit||busy}/>:f.kind==="select"?<select value={String(draft[f.key]??"")} onChange={e=>setDraft(p=>({...p,[f.key]:e.target.value}))} disabled={!canEdit||busy}><option value="">Select…</option>{(f.options||[]).map(o=><option key={o.value} value={o.value}>{o.label}</option>)}</select>:<input type={f.kind==="number"?"number":"text"} value={String(draft[f.key]??"")} min={f.min} max={f.max} required={f.required} onChange={e=>setDraft(p=>({...p,[f.key]:e.target.value}))} disabled={!canEdit||busy} placeholder={f.hint||""}/>}
+      {f.kind==="textarea"||f.kind==="json"?<textarea value={String(draft[f.key]??"")} onChange={e=>setDraft(p=>({...p,[f.key]:e.target.value}))} disabled={!canEdit||busy} spellCheck={f.kind!=="json"}/>:f.kind==="boolean"?<input type="checkbox" checked={Boolean(draft[f.key])} onChange={e=>setDraft(p=>({...p,[f.key]:e.target.checked}))} disabled={!canEdit||busy}/>:f.kind==="select"?<select value={String(draft[f.key]??"")} onChange={e=>setDraft(p=>({...p,[f.key]:e.target.value}))} disabled={!canEdit||busy}><option value="">Select…</option>{(f.options||[]).map(o=><option key={o.value} value={o.value}>{o.label}</option>)}</select>:<input type={f.kind==="number"?"number":"text"} value={String(draft[f.key]??"")} min={f.min} max={f.max} required={f.required} onChange={e=>setDraft(p=>({...p,[f.key]:e.target.value}))} disabled={!canEdit||busy} placeholder={f.hint||""}/>}
       {f.hint&&<small>{f.hint}</small>}</label>)}
       <div className="md-form-actions">{editing&&<button type="button" className="md-secondary" onClick={()=>{setDraft({...defaults[active]});setEditing(null);}}>Cancel edit</button>}<button type="submit" disabled={!canEdit||busy}><Save size={15}/>{busy?"Saving…":editing?"Save changes":"Create record"}</button></div>
     </form>
