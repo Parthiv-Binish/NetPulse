@@ -160,7 +160,7 @@ The enterprise extension adds database-backed master data and operational workfl
 
 - **Inventory:** device groups, tags, check profiles, environments, criticality, ownership and service dependencies.
 - **Alerting:** configurable alert policies, incident debounce/recovery thresholds and notification channel metadata.
-- **Metrics:** metric catalog and time-series samples; agent CPU, RAM, disk and network telemetry is persisted when the matching metric definitions exist.
+- **Metrics:** metric catalog and time-series samples; agent CPU, RAM, disk and network telemetry is persisted when matching definitions exist. Prometheus can scrape the authenticated worker `/metrics` endpoint using `WORKER_TOKEN` as a Bearer token.
 - **Dashboards:** persisted dashboard and panel definitions with JSON query/layout configuration.
 - **Governance:** one-time first-admin bootstrap only when no workspace members exist, RLS on all new tables, and database-triggered audit history.
 - **Master data:** use the authenticated **Master data** workspace. It has real database entry/edit/delete forms and empty states; migrations do not seed demo records.
