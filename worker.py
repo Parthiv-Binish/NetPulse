@@ -292,38 +292,63 @@ async def agent_results(result: AgentResult, authorization: str | None = Header(
     return {"accepted": True}
 
 async def notify_event(event: str, device_id: str, title: str, checked_at: str) -> None:
-    """Send optional HTTPS JSON alerts; delivery failures never stop monitoring."""
-    if NTFY_TOPIC:
-        if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", NTFY_TOPIC):
-            print("NetPulse ntfy skipped: invalid topic.")
-        else:
-            ntfy_parsed=urlparse(NTFY_SERVER_URL)
-            if ntfy_parsed.scheme=="https" and ntfy_parsed.hostname:
-                try:
-                    async with httpx.AsyncClient(timeout=5) as client:
-                        response=await client.post(f"{NTFY_SERVER_URL}/{NTFY_TOPIC}",content=f"NetPulse {event}: {title} (device {device_id}) at {checked_at}",headers={"Title":f"NetPulse {event.replace('_',' ').title()}","Priority":"high" if event=="incident_opened" else "default"})
-                        response.raise_for_status()
-                except Exception as exc: print(f"NetPulse ntfy delivery failed: {type(exc).__name__}")
-    if not ALERT_WEBHOOK_URL:
-        return
-    parsed = urlparse(ALERT_WEBHOOK_URL)
-    if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
-        print("NetPulse alert webhook skipped: URL must be HTTPS without embedded credentials.")
-        return
-    payload = {
-        "text": f"NetPulse {event}: {title} (device {device_id}) at {checked_at}",
-        "event": event,
-        "device_id": device_id,
-        "title": title,
-        "checked_at": checked_at,
-        "service": "netpulse",
-    }
-    try:
-        async with httpx.AsyncClient(timeout=5) as client:
-            response = await client.post(ALERT_WEBHOOK_URL, json=payload)
-            response.raise_for_status()
-    except Exception as exc:
-        print(f"NetPulse alert delivery failed: {type(exc).__name__}")
+    """Deliver alerts through enabled database channels; delivery never blocks monitoring."""
+    message = f"NetPulse {event}: {title} (device {device_id}) at {checked_at}"
+    payload = {"text": message, "event": event, "device_id": device_id, "title": title, "checked_at": checked_at, "service": "netpulse"}
+    channels = await sb_request("GET", "notification_channels", params={"select": "name,provider,destination,secret_env_key,enabled", "enabled": "eq.true", "limit": "100"})
+    configured = False
+    for channel in channels or []:
+        provider = channel.get("provider")
+        secret_key = channel.get("secret_env_key")
+        destination = os.getenv(secret_key, "") if secret_key else (channel.get("destination") or "")
+        try:
+            if provider == "ntfy":
+                topic = destination.strip()
+                if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", topic):
+                    print(f"NetPulse channel {channel.get('name')}: ntfy topic must come from its configured secret environment variable.")
+                    continue
+                server = urlparse(NTFY_SERVER_URL)
+                if server.scheme != "https" or not server.hostname or not validate_public_target(server.hostname):
+                    continue
+                async with httpx.AsyncClient(timeout=5, follow_redirects=False) as client:
+                    response = await client.post(f"{NTFY_SERVER_URL.rstrip('/')}/{topic}", content=message, headers={"Title": f"NetPulse {event.replace('_',' ').title()}", "Priority": "high" if event == "incident_opened" else "default"})
+                    response.raise_for_status()
+                configured = True
+            elif provider in {"webhook", "slack", "discord"}:
+                parsed = urlparse(destination)
+                if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+                    print(f"NetPulse channel {channel.get('name')}: destination must be HTTPS without embedded credentials.")
+                    continue
+                validate_public_target(parsed.hostname)
+                body = {"content": message} if provider == "discord" else payload
+                async with httpx.AsyncClient(timeout=5, follow_redirects=False) as client:
+                    response = await client.post(destination, json=body)
+                    response.raise_for_status()
+                configured = True
+            else:
+                print(f"NetPulse channel {channel.get('name')}: provider {provider} is not enabled by this worker build.")
+        except Exception as exc:
+            print(f"NetPulse channel {channel.get('name')} delivery failed: {type(exc).__name__}")
+    # Backward-compatible environment variables remain available during migration.
+    if not configured and NTFY_TOPIC:
+        if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", NTFY_TOPIC):
+            try:
+                async with httpx.AsyncClient(timeout=5, follow_redirects=False) as client:
+                    response = await client.post(f"{NTFY_SERVER_URL.rstrip('/')}/{NTFY_TOPIC}", content=message, headers={"Title": f"NetPulse {event.replace('_',' ').title()}", "Priority": "high" if event == "incident_opened" else "default"})
+                    response.raise_for_status()
+            except Exception as exc:
+                print(f"NetPulse ntfy delivery failed: {type(exc).__name__}")
+    if not configured and ALERT_WEBHOOK_URL:
+        parsed = urlparse(ALERT_WEBHOOK_URL)
+        try:
+            if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+                raise ValueError("Webhook URL must be HTTPS without embedded credentials.")
+            validate_public_target(parsed.hostname)
+            async with httpx.AsyncClient(timeout=5, follow_redirects=False) as client:
+                response = await client.post(ALERT_WEBHOOK_URL, json=payload)
+                response.raise_for_status()
+        except Exception as exc:
+            print(f"NetPulse alert webhook failed: {type(exc).__name__}")
 
 
 async def is_in_maintenance(device_id: str, checked_at: str) -> bool:
@@ -532,7 +557,21 @@ async def agent_health(metrics:AgentHealth,authorization:str|None=Header(default
     await authorize_agent(metrics.agent_id,authorization)
     captured=(metrics.captured_at or datetime.now(timezone.utc)).isoformat()
     await sb_request("PATCH","monitoring_agents",params={"id":f"eq.{metrics.agent_id}"},body={"status":"online","last_seen_at":captured,"hostname":metrics.hostname,"platform":metrics.platform,"cpu_percent":metrics.cpu_percent,"memory_percent":metrics.memory_percent,"disk_percent":metrics.disk_percent,"network_sent_bytes":metrics.network_sent_bytes,"network_recv_bytes":metrics.network_recv_bytes,"health_updated_at":captured})
-    return {"accepted":True,"captured_at":captured}
+    # Persist host telemetry only for metric definitions that an administrator has registered.
+    metric_values = {
+        "host.cpu.percent": metrics.cpu_percent,
+        "host.memory.percent": metrics.memory_percent,
+        "host.disk.percent": metrics.disk_percent,
+        "host.network.sent_bytes": metrics.network_sent_bytes,
+        "host.network.received_bytes": metrics.network_recv_bytes,
+    }
+    definitions = await sb_request("GET", "metric_catalog", params={"select": "id,metric_key", "enabled": "eq.true", "limit": "500"})
+    by_key = {row["metric_key"]: row["id"] for row in definitions or []}
+    samples = [{"metric_id": by_key[key], "agent_id": metrics.agent_id, "sampled_at": captured, "value": value, "source": "agent"}
+               for key, value in metric_values.items() if key in by_key]
+    if samples:
+        await sb_request("POST", "metric_samples", body=samples)
+    return {"accepted":True,"captured_at":captured,"metrics_persisted":len(samples)}
 
 if __name__ == "__main__":
     import uvicorn
