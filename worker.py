@@ -64,7 +64,7 @@ class EndpointIn(BaseModel):
     name: str = Field(min_length=1, max_length=160)
     kind: str
     target: str = Field(min_length=1, max_length=2048)
-    interval: int = Field(default=60, ge=2, le=3600)
+    interval: int = Field(default=60)
 
 class AgentHealth(BaseModel):
     agent_id: str
@@ -452,6 +452,7 @@ async def list_endpoints(_=Depends(authorize)):
 @app.post("/api/endpoints",status_code=201)
 async def add_endpoint(endpoint:EndpointIn,_=Depends(authorize)):
     kind=endpoint.kind.lower().strip(); target=endpoint.target.strip()
+    if not 2 <= endpoint.interval <= 3600: raise HTTPException(400,detail="interval must be between 2 and 3600 seconds")
     if kind not in {"http","tcp","dns","ping"}: raise HTTPException(400,detail="kind must be http, tcp, dns or ping")
     try:
         if kind=="http":
