@@ -243,22 +243,27 @@ async def agent_tasks(agent_id: str, authorization: str | None = Header(default=
     await authorize_agent(agent_id, authorization)
     now = datetime.now(timezone.utc)
     await sb_request("PATCH", "monitoring_agents", params={"id": f"eq.{agent_id}"}, body={"status": "online", "last_seen_at": now.isoformat()})
-    rows = await sb_request("GET", "devices", params={"select": "id,host,check_type,interval_seconds,last_checked_at", "agent_id": f"eq.{agent_id}", "target_type": "eq.private", "enabled": "eq.true"})
+    rows = await sb_request("GET", "devices", params={"select": "id,host,check_type,check_profile_id,interval_seconds,last_checked_at", "agent_id": f"eq.{agent_id}", "target_type": "eq.private", "enabled": "eq.true"})
     pending = await sb_request("GET", "ping_jobs", params={"select": "id,device_id", "status": "eq.queued", "order": "created_at.asc", "limit": "100"})
     pending_by_device: dict[str, str] = {row["device_id"]: row["id"] for row in (pending or [])}
     tasks = []
     for device in rows or []:
+        profile = {}
+        if device.get("check_profile_id"):
+            profiles = await sb_request("GET", "check_profiles", params={"select": "protocol,interval_seconds,timeout_seconds,request_method,expected_status_min,expected_status_max,enabled", "id": f"eq.{device['check_profile_id']}", "limit": "1"})
+            if profiles and profiles[0].get("enabled", True):
+                profile = profiles[0]
         last = device.get("last_checked_at")
         due = True
         if last:
             try:
                 elapsed = (now - datetime.fromisoformat(last.replace("Z", "+00:00"))).total_seconds()
-                due = elapsed >= int(device.get("interval_seconds") or INTERVAL)
+                due = elapsed >= int(profile.get("interval_seconds") or device.get("interval_seconds") or INTERVAL)
             except (ValueError, TypeError):
                 pass
         job_id = pending_by_device.get(device["id"])
         if due or job_id:
-            task = {"device_id": device["id"], "host": device["host"], "check_type": device.get("check_type") or "ping"}
+            task = {"device_id": device["id"], "host": device["host"], "check_type": device.get("check_type") or "ping", "profile": profile}
             if job_id:
                 task["job_id"] = job_id
             tasks.append(task)
