@@ -43,7 +43,7 @@ This extension evolves NetPulse Lite into a database-backed operations workspace
 
 ## First workspace bootstrap
 
-The current deployment has no provisioned organization_members row. Migration 011 adds a narrowly scoped first-member insert policy: while the workspace has zero members, only the oldest confirmed Auth account may create its own membership as admin. After that first row exists, the policy no longer permits self-enrolment. The Master Data screen attempts this bootstrap once when an authenticated account has no membership. Subsequent users must be added by an administrator through a future invitation workflow.
+The current deployment has no provisioned organization_members row. Migration 011 adds a narrowly scoped first-member insert policy: while the workspace has zero members, only the oldest confirmed Auth account may create its own membership as admin. After that first row exists, the policy no longer permits self-enrolment. The Master Data screen attempts this bootstrap once when an authenticated account has no membership; the database verifies that it is the oldest confirmed Auth account. Subsequent users must be added by an administrator through a future invitation workflow.
 
 ## Operational workflow
 
@@ -72,6 +72,8 @@ The application uses open-source components, but hosted free plans are not an up
 Apply in order:
 - 009_enterprise_observability_model.sql
 - 010_enterprise_rls_policy_optimization.sql
-- 011_secure_workspace_bootstrap_and_audit.sql\n- 012_notification_secret_and_audit_controls.sql\n- 013_restrict_workspace_bootstrap_owner.sql
+- 011_secure_workspace_bootstrap_and_audit.sql
+- 012_notification_secret_and_audit_controls.sql
+- 013_restrict_workspace_bootstrap_owner.sql
 
 Migration 009 is additive and does not delete existing monitoring data. Migration 010 splits RLS read/write policies and indexes foreign keys. Migration 011 enables one-time bootstrap and audit triggers. Migration 012 requires an environment-variable secret reference for enabled channels and extends audit coverage. Migration 013 restricts first-admin bootstrap to the oldest confirmed Auth account.
