@@ -411,7 +411,7 @@ async def update_incident_state(device_id: str, success: bool, checked_at: str):
     recent = await sb_request("GET", "ping_results", params={"select": "success", "device_id": f"eq.{device_id}", "order": "checked_at.desc", "limit": str(fail_threshold)})
     consecutive_failures = len(recent or []) >= fail_threshold and all(row.get("success") is False for row in recent[:fail_threshold])
     if consecutive_failures and not active:
-        severity = policy.get("severity") or "critical"
+        severity = "warning" if policy.get("severity") == "info" else (policy.get("severity") or "critical")
         await sb_request("POST", "incidents", body={"device_id": device_id, "title": "Monitor check failed", "severity": severity if severity in {"warning", "critical"} else "critical", "status": "open", "started_at": checked_at, "source": "probe"})
         await notify_event("incident_opened", device_id, "Monitor check failed", checked_at)
 
