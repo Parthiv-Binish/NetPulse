@@ -300,11 +300,11 @@ async def notify_event(event: str, device_id: str, title: str, checked_at: str) 
     for channel in channels or []:
         provider = channel.get("provider")
         secret_key = channel.get("secret_env_key")
-        destination = os.getenv(secret_key, "") if secret_key else (channel.get("destination") or "")
+        destination = os.getenv(secret_key, "") if secret_key else ""
         try:
             if provider == "ntfy":
                 topic = destination.strip()
-                if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", topic):
+                if not topic or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", topic):
                     print(f"NetPulse channel {channel.get('name')}: ntfy topic must come from its configured secret environment variable.")
                     continue
                 server = urlparse(NTFY_SERVER_URL)
@@ -316,7 +316,7 @@ async def notify_event(event: str, device_id: str, title: str, checked_at: str) 
                 configured = True
             elif provider in {"webhook", "slack", "discord"}:
                 parsed = urlparse(destination)
-                if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+                if not destination or parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
                     print(f"NetPulse channel {channel.get('name')}: destination must be HTTPS without embedded credentials.")
                     continue
                 validate_public_target(parsed.hostname)
