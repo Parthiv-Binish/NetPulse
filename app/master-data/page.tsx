@@ -6,7 +6,7 @@ import { ArrowLeft, Database, Pencil, Plus, RefreshCw, Save, Search, Trash2 } fr
 import { getSupabase } from "@/lib/supabase";
 import "./master-data.css";
 
-type Field = { key: string; label: string; kind?: "text"|"number"|"textarea"|"select"|"boolean"; required?: boolean; options?: {label:string;value:string}[]; min?:number; max?:number; hint?:string };
+type Field = { key: string; label: string; kind?: "text"|"number"|"textarea"|"select"|"boolean"|"json"; required?: boolean; options?: {label:string;value:string}[]; min?:number; max?:number; hint?:string };
 type Master = { key:string; title:string; table:string; description:string; fields:Field[]; admin?:boolean };
 const choice=(values:string[])=>values.map(value=>({label:value.replaceAll("_"," ").replace(/\b\w/g,c=>c.toUpperCase()),value}));
 const masters:Master[]=[
