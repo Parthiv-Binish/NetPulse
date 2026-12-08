@@ -45,7 +45,7 @@ const masters:Master[]=[
  ]}
 ];
 const defaults:Record<string,Record<string,unknown>>={
- groups:{name:"",description:"",owner_team:""},tags:{name:"",color:"slate",description:""},
+ groups:{name:"",parent_id:"",description:"",owner_team:""},tags:{name:"",color:"slate",description:""},
  profiles:{name:"",protocol:"http",description:"",interval_seconds:60,timeout_seconds:5,failure_threshold:3,recovery_threshold:1,request_method:"GET",expected_status_min:"",expected_status_max:"",dns_record_type:"A",enabled:true},
  policies:{name:"",description:"",severity:"critical",failure_threshold:3,recovery_threshold:1,evaluation_window_seconds:300,repeat_interval_seconds:1800,applies_to_environment:"",enabled:true},
  channels:{name:"",provider:"ntfy",destination:"",secret_env_key:"",description:"",enabled:false},
@@ -83,14 +83,14 @@ export default function MasterDataPage(){
   if(config.key==="panels"&&f.key==="dashboard_id")return {...f,options:(rows.dashboards||[]).map(r=>({label:r.name,value:r.id}))};
   return f;
  });
- function edit(row:Record<string,any>){setEditing(String(row.id));const copy={...defaults[active]};for(const f of config.fields)copy[f.key]=row[f.key]??(f.kind==="boolean"?false:"");setDraft(copy);setNotice("");}
+ function edit(row:Record<string,any>){setEditing(String(row.id));const copy={...defaults[active]};for(const f of config.fields)copy[f.key]=f.kind==="json"&&row[f.key]!==undefined?JSON.stringify(row[f.key],null,2):(row[f.key]??(f.kind==="boolean"?false:""));setDraft(copy);setNotice("");}
  async function save(e:FormEvent){e.preventDefault();if(!sb)return;setBusy(true);setError("");setNotice("");
   const payload:Record<string,any>={};
   for(const f of config.fields){const raw=draft[f.key];if(raw===""||raw===undefined){if(f.kind==="number")payload[f.key]=null;else if(f.kind!=="boolean"&&f.required){setError(f.label+" is required.");setBusy(false);return;}else if(f.kind!=="boolean")payload[f.key]=null;continue;}
    if(f.kind==="json"){try{payload[f.key]=JSON.parse(String(raw));}catch{setError(f.label+" must be valid JSON.");setBusy(false);return;}}
    else payload[f.key]=f.kind==="number"?Number(raw):raw;
   }
-  const {data:{user}}=await sb.auth.getUser();if(config.table!=="device_groups"&&config.table!=="device_tags"&&config.table!=="service_dependencies")payload.created_by=user?.id;
+  const {data:{user}}=await sb.auth.getUser();if(["check_profiles","alert_policies","notification_channels","metric_catalog","saved_dashboards"].includes(config.table))payload.created_by=user?.id;
   const query=editing?sb.from(config.table).update(payload).eq("id",editing):sb.from(config.table).insert(payload);
   const {error:writeError}=await query;if(writeError){setError(writeError.message);setBusy(false);return;}
   setNotice(editing?"Record updated.":"Record created.");setDraft({...defaults[active]});setEditing(null);await load();
