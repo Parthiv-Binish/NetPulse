@@ -117,3 +117,38 @@ npm run build
 - [Demo and viva guide](docs/DEMO_AND_VIVA.md)
 
 A successful build or deployment is not the same as a completed end-to-end acceptance test. The readiness document records what has and has not been verified.
+
+
+## Full PDF feature checklist
+
+The implementation follows the NetPulse Lite guide while retaining this repository's existing Next.js + Supabase + Render stack.
+
+| PDF requirement | Implementation |
+|---|---|
+| Add, list and delete HTTP, TCP, DNS and ping targets | Dashboard inventory and worker API |
+| Scheduled checks and measured response time | Render worker for public targets; local agent for private targets |
+| Three consecutive failures create one incident | Shared worker incident transition logic |
+| Successful check auto-resolves open/acknowledged incident | Worker and agent result handling |
+| Incident duration and acknowledgement | Incident lifecycle and acknowledgement UI/API |
+| 24-hour uptime per target | Protected `/api/endpoints` computes success ratio from stored checks |
+| Per-target response-time history | Device history chart and API |
+| Daily availability CSV | Dashboard export and protected `/api/report.csv` |
+| Phone notifications | Optional ntfy topic and HTTPS webhook |
+| Host CPU, RAM, disk and network counters | Local agent telemetry via psutil |
+| Edit endpoint | Device edit workflow in dashboard |
+| Offline chart | Recharts is bundled with Next.js; no chart CDN is required at runtime |
+
+### New environment variables
+- `NTFY_TOPIC`: private/unpredictable ntfy topic name. Leave blank to disable.
+- `NTFY_SERVER_URL`: defaults to `https://ntfy.sh`; HTTPS only.
+- `ALERT_WEBHOOK_URL`: optional additional HTTPS JSON webhook.
+
+Treat the ntfy topic as a secret. Configure the same topic in the ntfy mobile app.
+
+### Database migration
+Apply `supabase/migrations/008_agent_host_health.sql` after migration 007 before deploying the updated local agent. It adds optional host telemetry columns and lowers the device interval minimum to two seconds. It does not delete or rewrite monitoring data.
+
+### PDF API compatibility routes
+The Render worker exposes token-protected endpoints: `GET/POST /api/endpoints`, `DELETE /api/endpoints/{id}`, `GET /api/endpoints/{id}/history`, `GET /api/incidents`, `POST /api/incidents/{id}/ack`, and `GET /api/report.csv`. Supply `X-Worker-Token: <WORKER_TOKEN>`. These are server/admin integration routes, not browser-public routes. Interactive API docs are at `/docs`.
+
+See [docs/REFERENCES.md](docs/REFERENCES.md) for all reference repositories and tools linked in the PDF.
