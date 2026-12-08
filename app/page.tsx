@@ -337,8 +337,7 @@ export default function Home() {
         const d = byId.get(r.device_id);
         return [r.checked_at, d?.name || r.device_id, d?.host || "", d?.check_type || "ping", r.success ? "yes" : "no", r.latency_ms ?? "", r.packet_loss ?? "", r.error || ""];
       })];
-    const csv = rows.map(row => row.map(v => `"${String(v).replaceAll('"','""')}"`).join(",")).join("
-");
+    const csv = rows.map(row => row.map(v => `"${String(v).replaceAll('"','""')}"`).join(",")).join("\n");
     const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8;" }));
     const a = document.createElement("a"); a.href = url; a.download = "netpulse-availability-24h.csv"; a.click(); URL.revokeObjectURL(url);
     setToast(`Exported ${Math.max(0, rows.length - 1)} check results from the last 24 hours.`);
@@ -346,8 +345,7 @@ export default function Home() {
 
   function exportCsv() {
     const rows = [["Name","Host","Type","Location","Status","Latency ms","Packet loss %","Last checked"], ...filteredDevices.map(d => [d.name,d.host,d.target_type,locationLabel(d.location_id),d.status,d.latency_ms ?? "",d.packet_loss, d.last_checked_at || ""])];
-    const csv = rows.map(row => row.map(v => `"${String(v).replaceAll('"','""')}"`).join(",")).join("
-");
+    const csv = rows.map(row => row.map(v => `"${String(v).replaceAll('"','""')}"`).join(",")).join("\n");
     const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8;" }));
     const a = document.createElement("a"); a.href = url; a.download = "netpulse-devices.csv"; a.click(); URL.revokeObjectURL(url);
   }
@@ -396,8 +394,7 @@ export default function Home() {
 
         {page === "Incidents" && <section className="panel full-table"><div className="panel-header"><div><h2>Incident queue</h2><p>Network reachability events and recovery status</p></div><button className="button button-secondary" onClick={() => {
           const rows = [["Device","Title","Severity","Status","Started","Resolved"], ...incidents.map(inc => [devices.find(d => d.id === inc.device_id)?.name || inc.title, inc.title, inc.severity, inc.status, inc.started_at, inc.resolved_at || ""])];
-          const csv = rows.map(row => row.map(value => `"${String(value).replaceAll('"','""')}"`).join(",")).join("
-");
+          const csv = rows.map(row => row.map(value => `"${String(value).replaceAll('"','""')}"`).join(",")).join("\n");
           const url = URL.createObjectURL(new Blob([csv], {type:"text/csv;charset=utf-8;"}));
           const a = document.createElement("a"); a.href = url; a.download = "netpulse-incidents.csv"; a.click(); URL.revokeObjectURL(url);
         }}><Download size={15}/> Export incidents</button></div><div className="incident-list incident-list-large">{incidents.map(inc=>{const device=devices.find(d=>d.id===inc.device_id);return <div className="incident-row" key={inc.id}><span className={`incident-icon ${inc.severity}`}><AlertTriangle size={15}/></span><div className="incident-copy"><strong>{device?.name || inc.title}</strong><span>{inc.title}</span><small>Started {new Date(inc.started_at).toLocaleString()} · Duration {elapsed(inc.started_at, inc.resolved_at)}</small></div><span className={`incident-state ${inc.status}`}>{inc.status}</span>{inc.status === "open" && <button className="button button-secondary button-small" onClick={() => acknowledgeIncident(inc)}>Acknowledge</button>}</div>;})}</div></section>}
