@@ -31,8 +31,8 @@ const masters:Master[]=[
   {key:"applies_to_environment",label:"Environment scope"},{key:"enabled",label:"Enabled",kind:"boolean"}
  ]},
  {key:"channels",title:"Notification channels",table:"notification_channels",description:"Notification destinations. Credentials stay in Render environment variables; only the variable name is stored here.",admin:true,fields:[
-  {key:"name",label:"Channel name",required:true},{key:"provider",label:"Provider",kind:"select",required:true,options:choice(["ntfy","webhook","email","slack","discord"])},
-  {key:"destination",label:"Destination / topic / webhook URL"},{key:"secret_env_key",label:"Render secret environment variable name",hint:"Example: NETPULSE_ALERT_WEBHOOK_TOKEN"},{key:"description",label:"Description",kind:"textarea"},{key:"enabled",label:"Enabled",kind:"boolean"}
+  {key:"name",label:"Channel name",required:true},{key:"provider",label:"Provider",kind:"select",required:true,options:choice(["ntfy","webhook","slack","discord"])},
+  {key:"destination",label:"Non-secret destination label"},{key:"secret_env_key",label:"Render secret environment variable name",required:true,hint:"Required. Store the actual topic or webhook URL in Render, not in Postgres."},{key:"description",label:"Description",kind:"textarea"},{key:"enabled",label:"Enabled",kind:"boolean"}
  ]},
  {key:"metrics",title:"Metric catalog",table:"metric_catalog",description:"Metric definitions used to describe time-series measurements.",admin:true,fields:[
   {key:"metric_key",label:"Metric key",required:true,hint:"Use a stable key such as host.cpu.percent"},{key:"display_name",label:"Display name",required:true},{key:"description",label:"Description",kind:"textarea"},
