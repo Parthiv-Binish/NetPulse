@@ -8,7 +8,7 @@ This extension evolves NetPulse Lite into a database-backed operations workspace
 |---|---|---|
 | [Uptime Kuma](https://github.com/louislam/uptime-kuma) | Monitor inventory, availability history, incident acknowledgement and maintenance | Devices, ping results, incidents, maintenance windows, agent inventory |
 | [Gatus](https://github.com/TwiN/gatus) | Declarative checks, conditions, reusable configuration and alert thresholds | Check profiles with protocol, cadence, timeout, HTTP method/status expectations, failure and recovery thresholds |
-| [Prometheus](https://github.com/prometheus/prometheus) | Metric catalog, timestamped samples, labels and time-series retention | Metric catalog and metric samples; local agents publish registered host metrics |
+| [Prometheus](https://github.com/prometheus/prometheus) | Metric catalog, timestamped samples, labels, scrape endpoint and time-series retention | Metric catalog and metric samples; local agents publish registered host metrics; authenticated Prometheus exposition at /metrics |
 | [Grafana](https://github.com/grafana/grafana) | Persisted dashboards, reusable panels and service relationships | Saved dashboards, dashboard panels and service dependency edges |
 
 ## Database domains
@@ -54,7 +54,8 @@ The current deployment has no provisioned organization_members row. Migration 01
 5. The worker reads assigned check profiles for cadence, timeout, HTTP method/status expectations and incident thresholds.
 6. The worker opens one active incident after the configured consecutive-failure threshold, and resolves it after the configured recovery threshold. Planned maintenance suppresses new incidents.
 7. The agent reports host health. CPU, memory, disk and network samples are stored only when matching metric definitions have been registered in metric_catalog.
-8. Enabled notification channels are evaluated at incident-open and recovery events. Secret values must be configured in Render using the exact environment-variable name stored in notification_channels.secret_env_key.
+8. Enabled notification channels are evaluated at incident-open, recovery and repeat-reminder events. Policy-channel associations restrict delivery when configured. Secret values must be configured in Render using the exact environment-variable name stored in notification_channels.secret_env_key.
+9. Prometheus can scrape the worker's /metrics endpoint using the WORKER_TOKEN as an HTTP Bearer token. Dotted metric catalog keys are converted to Prometheus-safe underscore names.
 
 ## No mock-data policy
 
