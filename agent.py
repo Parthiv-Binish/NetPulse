@@ -34,12 +34,12 @@ def validate_private_target(host: str) -> str:
         raise ValueError("Private hostnames must resolve only to private addresses.")
     return host
 
-def do_ping(host: str) -> dict:
+def do_ping(host: str, timeout: int = 2) -> dict:
     host = validate_private_target(host)
     windows = platform.system().lower() == "windows"
-    cmd = ["ping", "-n", "3", "-w", "2000", host] if windows else ["ping", "-n", "-c", "3", "-W", "2", host]
+    cmd = ["ping", "-n", "3", "-w", str(max(1, min(5, timeout)) * 1000), host] if windows else ["ping", "-n", "-c", "3", "-W", str(max(1, min(5, timeout))), host]
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=9, check=False)
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=max(5, min(20, timeout * 3 + 3)), check=False)
     except (FileNotFoundError, subprocess.TimeoutExpired) as exc:
         return {"success": False, "latency_ms": None, "packet_loss": 100, "error": type(exc).__name__}
     out = proc.stdout + "\n" + proc.stderr
@@ -50,7 +50,7 @@ def do_ping(host: str) -> dict:
     success = proc.returncode == 0 and avg is not None
     return {"success": success, "latency_ms": float(avg.group(1)) if success else None, "packet_loss": int(round(float(loss.group(1)))) if loss else (0 if success else 100), "error": None if success else "No ICMP echo reply"}
 
-def do_check(check_type: str, target: str) -> dict:
+def do_check(check_type: str, target: str, profile: dict | None = None) -> dict:
     """Run a protocol check from the agent's authorized private network."""
     started = time.perf_counter()
     try:
@@ -68,7 +68,7 @@ def do_check(check_type: str, target: str) -> dict:
             if not 1 <= port <= 65535:
                 raise ValueError("TCP port must be between 1 and 65535.")
             host = validate_private_target(host)
-            with socket.create_connection((host, port), timeout=3):
+            with socket.create_connection((host, port), timeout=timeout):
                 pass
         elif kind == "http":
             parsed = urlparse(target)
@@ -107,7 +107,7 @@ def main():
                     response.raise_for_status()
                     for task in response.json().get("tasks", []):
                         try:
-                            result = do_check(task.get("check_type") or "ping", task["host"])
+                            result = do_check(task.get("check_type") or "ping", task["host"], task.get("profile"))
                         except (ValueError, socket.gaierror) as exc:
                             result = {"success": False, "latency_ms": None, "packet_loss": 100, "error": str(exc)}
                         client.post(f"{API_URL}/api/agent-results", headers=headers, json={"agent_id": AGENT_ID, "device_id": task["device_id"], "job_id": task.get("job_id"), **result, "checked_at": datetime.now(timezone.utc).isoformat()}).raise_for_status()
