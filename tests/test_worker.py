@@ -69,6 +69,19 @@ class EndpointRouteValidationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(raised.exception.status_code, 400)
 
 
+class PrometheusExportTests(unittest.TestCase):
+    def test_registered_samples_render_in_prometheus_text_format(self):
+        output = worker.render_prometheus_metrics(
+            [{"id": "metric-1", "metric_key": "host.cpu.percent", "display_name": "CPU", "metric_type": "gauge"}],
+            [{"metric_id": "metric-1", "device_id": "device-1", "value": 42.5}],
+            device_count=2,
+            active_incidents=1,
+        )
+        self.assertIn("netpulse_monitored_devices 2", output)
+        self.assertIn("netpulse_active_incidents 1", output)
+        self.assertIn("# TYPE host_cpu_percent gauge", output)
+        self.assertIn('host_cpu_percent{device_id="device-1"} 42.5', output)
+
 class AgentResultValidationTests(unittest.TestCase):
     def test_negative_latency_is_rejected(self):
         with self.assertRaises(ValidationError):
