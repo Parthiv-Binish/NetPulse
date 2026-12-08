@@ -30,7 +30,7 @@ export default function DashboardsPage(){
    sb.from("service_dependencies").select("id,service_device_id,dependency_device_id,dependency_type,description"),
    sb.from("metric_catalog").select("id,metric_key,display_name,unit,metric_type").eq("enabled",true),
    sb.from("metric_samples").select("metric_id,device_id,value,sampled_at").order("sampled_at",{ascending:false}).limit(1000),
-   sb.from("ping_results").select("device_id,checked_at,latency_ms,success,packet_loss").order("checked_at",{ascending:false}).limit(1000)
+   sb.from("ping_results").select("device_id,checked_at,latency_ms,success,packet_loss").gte("checked_at",new Date(Date.now()-86400000).toISOString()).order("checked_at",{ascending:false}).limit(1000)
   ]);
   const failed=[d,p,i,dep,metric,sample,ping].find(x=>x.error);
   if(failed){setError(failed.error!.message);setBusy(false);return;}
@@ -49,7 +49,10 @@ export default function DashboardsPage(){
   const cfg=panel.query_config||{};
   if(panel.panel_type==="stat"){
    const key=cfg.value||"devices_total";
-   const value=key==="devices_total"?devices.length:key==="devices_up"?devices.filter(d=>d.current_status==="up").length:key==="active_incidents"?activeIncidents.length:key==="avg_latency_ms"?avgLatency.toFixed(1):key==="devices_down"?devices.filter(d=>d.current_status==="down").length:"—";
+   const scopedChecks=checks.filter(c=>!cfg.device_id||c.device_id===cfg.device_id);
+   const successful=scopedChecks.filter(c=>c.success);
+   const scopedLatency=successful.filter(c=>c.latency_ms!==null);
+   const value=key==="devices_total"?devices.length:key==="devices_up"?devices.filter(d=>d.current_status==="up").length:key==="active_incidents"?activeIncidents.length:key==="avg_latency_ms"?(scopedLatency.reduce((a,c)=>a+Number(c.latency_ms),0)/(scopedLatency.length||1)).toFixed(1):key==="devices_down"?devices.filter(d=>d.current_status==="down").length:key==="uptime_24h"?(scopedChecks.length?`${Math.round(successful.length/scopedChecks.length*100)}%`:"—"):"—";
    return <div className="db-stat"><strong>{value}</strong><span>{cfg.label||key.replaceAll("_"," ")}</span></div>;
   }
   if(panel.panel_type==="timeseries"){
