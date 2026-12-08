@@ -207,6 +207,11 @@ async def sb_request(method: str, table: str, *, params: dict[str, str] | None =
         response.raise_for_status()
         return response.json() if response.content else None
 
+async def authorize_metrics(authorization: str | None = Header(default=None), x_worker_token: str | None = Header(default=None)):
+    token = (authorization.removeprefix("Bearer ").strip() if authorization and authorization.startswith("Bearer ") else x_worker_token or "")
+    if not WORKER_TOKEN or not token or not hmac.compare_digest(token, WORKER_TOKEN):
+        raise HTTPException(status_code=401, detail="Invalid metrics credentials.")
+
 async def authorize(x_worker_token: str | None = Header(default=None)):
     if not WORKER_TOKEN or not x_worker_token or not hmac.compare_digest(x_worker_token, WORKER_TOKEN):
         raise HTTPException(status_code=401, detail="Invalid worker token.")
@@ -557,7 +562,7 @@ def render_prometheus_metrics(definitions: list[dict[str, Any]], samples: list[d
 
 
 @app.get("/metrics", response_class=PlainTextResponse)
-async def prometheus_metrics(_=Depends(authorize)):
+async def prometheus_metrics(_=Depends(authorize_metrics)):
     definitions = await sb_request("GET", "metric_catalog", params={"select": "id,metric_key,display_name,description,metric_type", "enabled": "eq.true", "limit": "500"})
     samples = await sb_request("GET", "metric_samples", params={"select": "metric_id,device_id,value,sampled_at", "order": "sampled_at.desc", "limit": "1000"})
     devices = await sb_request("GET", "devices", params={"select": "id", "limit": "10000"})
