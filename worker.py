@@ -22,6 +22,7 @@ from urllib.parse import urlparse
 
 import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
 from icmplib import ping as icmp_ping
 
@@ -525,6 +526,44 @@ async def check_due_devices():
         except Exception as exc:  # keep the scheduler alive; do not leak secrets
             print(f"NetPulse scheduler error: {type(exc).__name__}: {exc}")
         await asyncio.sleep(min(INTERVAL, 2))
+
+
+def render_prometheus_metrics(definitions: list[dict[str, Any]], samples: list[dict[str, Any]], device_count: int = 0, active_incidents: int = 0) -> str:
+    """Render registered samples as Prometheus text exposition format."""
+    lines = [ "# HELP netpulse_monitored_devices Number of monitored devices.", "# TYPE netpulse_monitored_devices gauge", f"netpulse_monitored_devices {int(device_count)}",
+              "# HELP netpulse_active_incidents Number of open or acknowledged incidents.", "# TYPE netpulse_active_incidents gauge", f"netpulse_active_incidents {int(active_incidents)}" ]
+    by_id = {row["id"]: row for row in definitions if row.get("id") and row.get("metric_key")}
+    emitted: set[str] = set()
+    for sample in samples:
+        definition = by_id.get(sample.get("metric_id"))
+        if not definition:
+            continue
+        key = re.sub(r"[^a-zA-Z0-9_:]", "_", definition["metric_key"])
+        if not key or not re.match(r"^[a-zA-Z_:]", key):
+            continue
+        if key not in emitted:
+            help_text = str(definition.get("description") or definition.get("display_name") or key).replace("\\", "\\\\").replace("\n", " ")
+            metric_type = definition.get("metric_type") if definition.get("metric_type") in {"counter", "gauge"} else "gauge"
+            lines.extend([f"# HELP {key} {help_text}", f"# TYPE {key} {metric_type}"])
+            emitted.add(key)
+        labels = sample.get("device_id")
+        suffix = f'{{device_id="{labels}"}}' if labels else ""
+        try:
+            value = float(sample["value"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        lines.append(f"{key}{suffix} {value:g}")
+    return "\n".join(lines) + "\n"
+
+
+@app.get("/metrics", response_class=PlainTextResponse)
+async def prometheus_metrics(_=Depends(authorize)):
+    definitions = await sb_request("GET", "metric_catalog", params={"select": "id,metric_key,display_name,description,metric_type", "enabled": "eq.true", "limit": "500"})
+    samples = await sb_request("GET", "metric_samples", params={"select": "metric_id,device_id,value,sampled_at", "order": "sampled_at.desc", "limit": "1000"})
+    devices = await sb_request("GET", "devices", params={"select": "id", "limit": "10000"})
+    incidents = await sb_request("GET", "incidents", params={"select": "id", "status": "in.(open,acknowledged)", "limit": "10000"})
+    body = render_prometheus_metrics(definitions or [], samples or [], len(devices or []), len(incidents or []))
+    return PlainTextResponse(body, media_type="text/plain; version=0.0.4; charset=utf-8")
 
 
 # PDF-compatible API routes. All management/report routes require X-Worker-Token.
