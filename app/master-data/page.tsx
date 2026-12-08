@@ -10,6 +10,10 @@ type Field = { key: string; label: string; kind?: "text"|"number"|"textarea"|"se
 type Master = { key:string; title:string; table:string; description:string; fields:Field[]; admin?:boolean };
 const choice=(values:string[])=>values.map(value=>({label:value.replaceAll("_"," ").replace(/\b\w/g,c=>c.toUpperCase()),value}));
 const masters:Master[]=[
+ {key:"members",title:"Workspace members",table:"organization_members",description:"Manage existing Supabase Auth users by UUID and workspace role. This does not create Auth accounts or send invitations.",admin:true,fields:[
+  {key:"user_id",label:"Supabase Auth user UUID",required:true,hint:"Add an existing Auth user UUID from the Supabase dashboard."},
+  {key:"role",label:"Workspace role",kind:"select",required:true,options:choice(["admin","operator","viewer"])}
+ ]},
  {key:"groups",title:"Device groups",table:"device_groups",description:"Hierarchical inventory groupings and ownership.",fields:[
   {key:"name",label:"Group name",required:true},{key:"description",label:"Description",kind:"textarea"},{key:"owner_team",label:"Owning team"}
  ]},
@@ -51,7 +55,7 @@ const masters:Master[]=[
  ]}
 ];
 const defaults:Record<string,Record<string,unknown>>={
- groups:{name:"",parent_id:"",description:"",owner_team:""},tags:{name:"",color:"slate",description:""},
+ members:{user_id:"",role:"viewer"},\n groups:{name:"",parent_id:"",description:"",owner_team:""},tags:{name:"",color:"slate",description:""},
  tagAssignments:{device_id:"",tag_id:""},
  profiles:{name:"",protocol:"http",description:"",interval_seconds:60,timeout_seconds:5,failure_threshold:3,recovery_threshold:1,request_method:"GET",expected_status_min:"",expected_status_max:"",dns_record_type:"A",enabled:true},
  policies:{name:"",description:"",severity:"critical",failure_threshold:3,recovery_threshold:1,evaluation_window_seconds:300,repeat_interval_seconds:1800,applies_to_environment:"",enabled:true},
@@ -124,7 +128,7 @@ export default function MasterDataPage(){
     {error&&<div className="md-error">{error}</div>}{notice&&<div className="md-success">{notice}</div>}
    </div>
    <div className="md-panel md-records"><div className="md-panel-head md-records-head"><div><span className="md-kicker">MASTER TABLE</span><h2>{config.title}</h2><p>{visible.length} record(s) · database-backed</p></div><div className="md-search"><Search size={15}/><input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Filter records"/></div></div>
-    <div className="md-table-wrap"><table><thead><tr><th>Record</th>{config.fields.slice(1,4).map(f=><th key={f.key}>{f.label}</th>)}<th>Actions</th></tr></thead><tbody>{visible.map(row=><tr key={row.id}><td><strong>{row.name||row.display_name||row.metric_key||row.id}</strong><small>{row.id}</small></td>{config.fields.slice(1,4).map(f=><td key={f.key}>{typeof row[f.key]==="boolean"?(row[f.key]?"Enabled":"Disabled"):String(row[f.key]??"—")}</td>)}<td><div className="md-actions"><button onClick={()=>edit(row)} disabled={!canEdit} aria-label="Edit record"><Pencil size={14}/></button><button onClick={()=>void remove(row)} disabled={!canEdit} aria-label="Delete record"><Trash2 size={14}/></button></div></td></tr>)}
+    <div className="md-table-wrap"><table><thead><tr><th>Record</th>{config.fields.slice(1,4).map(f=><th key={f.key}>{f.label}</th>)}<th>Actions</th></tr></thead><tbody>{visible.map(row=><tr key={row.id}><td><strong>{row.name||row.display_name||row.metric_key||row.user_id||row.id}</strong><small>{row.id}</small></td>{config.fields.slice(1,4).map(f=><td key={f.key}>{typeof row[f.key]==="boolean"?(row[f.key]?"Enabled":"Disabled"):String(row[f.key]??"—")}</td>)}<td><div className="md-actions"><button onClick={()=>edit(row)} disabled={!canEdit} aria-label="Edit record"><Pencil size={14}/></button><button onClick={()=>void remove(row)} disabled={!canEdit} aria-label="Delete record"><Trash2 size={14}/></button></div></td></tr>)}
     {!visible.length&&<tr><td colSpan={5} className="md-empty">{busy?"Loading records…":"No records in this table yet. Create the first real record using the form."}</td></tr>}</tbody></table></div>
    </div>
   </section>
