@@ -34,6 +34,9 @@ const masters:Master[]=[
   {key:"name",label:"Channel name",required:true},{key:"provider",label:"Provider",kind:"select",required:true,options:choice(["ntfy","webhook","slack","discord"])},
   {key:"destination",label:"Non-secret destination label"},{key:"secret_env_key",label:"Render secret environment variable name",required:true,hint:"Required. Store the actual topic or webhook URL in Render, not in Postgres."},{key:"description",label:"Description",kind:"textarea"},{key:"enabled",label:"Enabled",kind:"boolean"}
  ]},
+ {key:"alertRoutes",title:"Alert routing",table:"alert_policy_channels",description:"Connect alert policies to notification channels. An unassigned policy uses all enabled channels.",admin:true,fields:[
+  {key:"policy_id",label:"Alert policy",kind:"select",required:true,options:[]},{key:"channel_id",label:"Notification channel",kind:"select",required:true,options:[]}
+ ]},
  {key:"metrics",title:"Metric catalog",table:"metric_catalog",description:"Metric definitions used to describe time-series measurements.",admin:true,fields:[
   {key:"metric_key",label:"Metric key",required:true,hint:"Use a stable key such as host.cpu.percent"},{key:"display_name",label:"Display name",required:true},{key:"description",label:"Description",kind:"textarea"},
   {key:"unit",label:"Unit",required:true},{key:"metric_type",label:"Metric type",kind:"select",options:choice(["gauge","counter","histogram"])},
@@ -49,7 +52,7 @@ const defaults:Record<string,Record<string,unknown>>={
  profiles:{name:"",protocol:"http",description:"",interval_seconds:60,timeout_seconds:5,failure_threshold:3,recovery_threshold:1,request_method:"GET",expected_status_min:"",expected_status_max:"",dns_record_type:"A",enabled:true},
  policies:{name:"",description:"",severity:"critical",failure_threshold:3,recovery_threshold:1,evaluation_window_seconds:300,repeat_interval_seconds:1800,applies_to_environment:"",enabled:true},
  channels:{name:"",provider:"ntfy",destination:"",secret_env_key:"",description:"",enabled:false},
- metrics:{metric_key:"",display_name:"",description:"",unit:"count",metric_type:"gauge",source:"agent",enabled:true},
+ alertRoutes:{policy_id:"",channel_id:""},\n metrics:{metric_key:"",display_name:"",description:"",unit:"count",metric_type:"gauge",source:"agent",enabled:true},
  dependencies:{service_device_id:"",dependency_device_id:"",dependency_type:"requires",description:""}
 };
 const labelize=(key:string)=>key.replaceAll("_"," ").replace(/\b\w/g,c=>c.toUpperCase());
@@ -80,7 +83,7 @@ export default function MasterDataPage(){
  const fields=config.fields.map(f=>{
   if(config.key==="dependencies"&&(f.key==="service_device_id"||f.key==="dependency_device_id"))return {...f,options:devices.map(d=>({label:d.name+" · "+d.host,value:d.id}))};
   if(config.key==="groups"&&f.key==="parent_id")return {...f,options:(rows.groups||[]).filter(r=>r.id!==editing).map(r=>({label:r.name,value:r.id}))};
-  if(config.key==="panels"&&f.key==="dashboard_id")return {...f,options:(rows.dashboards||[]).map(r=>({label:r.name,value:r.id}))};
+  if(config.key==="panels"&&f.key==="dashboard_id")return {...f,options:(rows.dashboards||[]).map(r=>({label:r.name,value:r.id}))};\n  if(config.key==="alertRoutes"&&f.key==="policy_id")return {...f,options:(rows.policies||[]).map(r=>({label:r.name,value:r.id}))};\n  if(config.key==="alertRoutes"&&f.key==="channel_id")return {...f,options:(rows.channels||[]).map(r=>({label:r.name+" · "+r.provider,value:r.id}))};
   return f;
  });
  function edit(row:Record<string,any>){setEditing(String(row.id));const copy={...defaults[active]};for(const f of config.fields)copy[f.key]=f.kind==="json"&&row[f.key]!==undefined?JSON.stringify(row[f.key],null,2):(row[f.key]??(f.kind==="boolean"?false:""));setDraft(copy);setNotice("");}
