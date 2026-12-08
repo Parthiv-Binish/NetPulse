@@ -3,8 +3,8 @@ import "./globals.css";
 import "./noc.css";
 
 export const metadata: Metadata = {
-  title: "NetPulse — Network observability",
-  description: "ICMP-first network reachability monitoring for every location.",
+  title: "NetPulse Lite — Network monitoring",
+  description: "HTTP, TCP, DNS and ICMP availability monitoring with incident tracking.",
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
