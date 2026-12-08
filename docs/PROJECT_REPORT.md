@@ -107,3 +107,16 @@ Only monitor systems you own or have explicit permission to test. NetPulse is an
 ## 9. Future Scope
 
 Potential extensions include SNMP polling, multi-location probe vantage points, notification routing, stronger scheduler leasing, service-specific HTTP assertions, and richer availability reporting based on scheduled intervals rather than a simple current-state snapshot.
+
+
+## 9. PDF stretch goals and acceptance evidence
+
+Implemented extensions:
+- Daily/24-hour availability CSV export backed by timestamped check results.
+- Optional ntfy phone alerts and optional HTTPS JSON webhook alerts on incident-open and recovery transitions.
+- Optional psutil host telemetry (CPU, RAM, disk, network bytes) from each private-network agent host.
+- Endpoint editing in the dashboard.
+- Offline chart assets through locally bundled Recharts rather than a remote Chart.js CDN.
+- PDF-compatible, worker-token-protected FastAPI routes for endpoint CRUD, history, incidents, acknowledgement and CSV reporting.
+
+These implementation changes are not proof of live acceptance. Record actual ntfy delivery, agent host metrics, API responses and the T1–T9 controlled-network matrix after applying migration 008 and configuring optional secrets.
