@@ -36,10 +36,11 @@ def validate_private_target(host: str) -> str:
 
 def do_ping(host: str, timeout: int = 2) -> dict:
     host = validate_private_target(host)
+    timeout = max(1, min(5, int(timeout)))
     windows = platform.system().lower() == "windows"
-    cmd = ["ping", "-n", "3", "-w", str(max(1, min(5, timeout)) * 1000), host] if windows else ["ping", "-n", "-c", "3", "-W", str(max(1, min(5, timeout))), host]
+    cmd = ["ping", "-n", "3", "-w", str(timeout * 1000), host] if windows else ["ping", "-n", "-c", "3", "-W", str(timeout), host]
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=max(5, min(20, timeout * 3 + 3)), check=False)
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=max(5, timeout * 3 + 3), check=False)
     except (FileNotFoundError, subprocess.TimeoutExpired) as exc:
         return {"success": False, "latency_ms": None, "packet_loss": 100, "error": type(exc).__name__}
     out = proc.stdout + "\n" + proc.stderr
@@ -54,9 +55,11 @@ def do_check(check_type: str, target: str, profile: dict | None = None) -> dict:
     """Run a protocol check from the agent's authorized private network."""
     started = time.perf_counter()
     try:
-        kind = (check_type or "ping").lower()
+        profile = profile or {}
+        kind = (profile.get("protocol") or check_type or "ping").lower()
+        timeout = max(1, min(60, int(profile.get("timeout_seconds") or 3)))
         if kind == "ping":
-            return do_ping(target)
+            return do_ping(target, timeout=min(5, timeout))
         if kind == "dns":
             host = validate_private_target(target)
             socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
@@ -75,8 +78,14 @@ def do_check(check_type: str, target: str, profile: dict | None = None) -> dict:
             if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password:
                 raise ValueError("HTTP target must be a valid http:// or https:// URL.")
             validate_private_target(parsed.hostname)
-            response = httpx.get(target, timeout=3, follow_redirects=False)
-            response.raise_for_status()
+            method = (profile.get("request_method") or "GET").upper()
+            if method not in {"GET", "HEAD", "POST"}:
+                raise ValueError("Unsupported HTTP method in check profile.")
+            response = httpx.request(method, target, timeout=timeout, follow_redirects=False)
+            low = int(profile.get("expected_status_min") or 200)
+            high = int(profile.get("expected_status_max") or 399)
+            if not low <= response.status_code <= high:
+                raise RuntimeError(f"HTTP {response.status_code}; expected {low}-{high}")
         else:
             raise ValueError("Check type must be ping, http, tcp, or dns.")
         return {"success": True, "latency_ms": round((time.perf_counter()-started)*1000, 2), "packet_loss": 0, "error": None}
