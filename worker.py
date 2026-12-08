@@ -6,6 +6,7 @@ free/sleeping plan is not suitable for reliable continuous monitoring.
 from __future__ import annotations
 
 import asyncio
+import csv
 import hashlib
 import ipaddress
 import os
@@ -14,7 +15,8 @@ import socket
 import time
 import hmac
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from io import StringIO
 from typing import Any
 from urllib.parse import urlparse
 
@@ -27,7 +29,9 @@ SUPABASE_URL = os.getenv("SUPABASE_URL", "").rstrip("/")
 SERVICE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "")
 WORKER_TOKEN = os.getenv("WORKER_TOKEN", "")
 ALERT_WEBHOOK_URL = os.getenv("ALERT_WEBHOOK_URL", "").strip()
-INTERVAL = max(15, int(os.getenv("CHECK_INTERVAL_SECONDS", "60")))
+NTFY_TOPIC = os.getenv("NTFY_TOPIC", "").strip()
+NTFY_SERVER_URL = os.getenv("NTFY_SERVER_URL", "https://ntfy.sh").rstrip("/")
+INTERVAL = max(1, int(os.getenv("CHECK_INTERVAL_SECONDS", "60")))
 ATTEMPTS = max(1, min(5, int(os.getenv("PING_ATTEMPTS", "3"))))
 TIMEOUT = max(1, min(5, int(os.getenv("PING_TIMEOUT_SECONDS", "2"))))
 PORT = int(os.getenv("PORT", "10000"))
@@ -55,6 +59,23 @@ app = FastAPI(title="NetPulse Worker", version="0.1.0", lifespan=lifespan)
 class PingRequest(BaseModel):
     host: str = Field(min_length=1, max_length=253)
     target_type: str = "public"
+
+class EndpointIn(BaseModel):
+    name: str = Field(min_length=1, max_length=160)
+    kind: str
+    target: str = Field(min_length=1, max_length=2048)
+    interval: int = Field(default=60, ge=2, le=3600)
+
+class AgentHealth(BaseModel):
+    agent_id: str
+    hostname: str = Field(min_length=1, max_length=255)
+    platform: str = Field(min_length=1, max_length=120)
+    cpu_percent: float = Field(ge=0, le=100)
+    memory_percent: float = Field(ge=0, le=100)
+    disk_percent: float = Field(ge=0, le=100)
+    network_sent_bytes: int = Field(ge=0)
+    network_recv_bytes: int = Field(ge=0)
+    captured_at: datetime | None = None
 
 class AgentResult(BaseModel):
     agent_id: str
@@ -265,6 +286,17 @@ async def agent_results(result: AgentResult, authorization: str | None = Header(
 
 async def notify_event(event: str, device_id: str, title: str, checked_at: str) -> None:
     """Send optional HTTPS JSON alerts; delivery failures never stop monitoring."""
+    if NTFY_TOPIC:
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", NTFY_TOPIC):
+            print("NetPulse ntfy skipped: invalid topic.")
+        else:
+            ntfy_parsed=urlparse(NTFY_SERVER_URL)
+            if ntfy_parsed.scheme=="https" and ntfy_parsed.hostname:
+                try:
+                    async with httpx.AsyncClient(timeout=5) as client:
+                        response=await client.post(f"{NTFY_SERVER_URL}/{NTFY_TOPIC}",content=f"NetPulse {event}: {title} (device {device_id}) at {checked_at}",headers={"Title":f"NetPulse {event.replace('_',' ').title()}","Priority":"high" if event=="incident_opened" else "default"})
+                        response.raise_for_status()
+                except Exception as exc: print(f"NetPulse ntfy delivery failed: {type(exc).__name__}")
     if not ALERT_WEBHOOK_URL:
         return
     parsed = urlparse(ALERT_WEBHOOK_URL)
@@ -402,8 +434,89 @@ async def check_due_devices():
             last_scheduler_run = now.isoformat()
         except Exception as exc:  # keep the scheduler alive; do not leak secrets
             print(f"NetPulse scheduler error: {type(exc).__name__}: {exc}")
-        await asyncio.sleep(INTERVAL)
+        await asyncio.sleep(min(INTERVAL, 2))
 
+
+# PDF-compatible API routes. All management/report routes require X-Worker-Token.
+@app.get("/api/endpoints")
+async def list_endpoints(_=Depends(authorize)):
+    devices=await sb_request("GET","devices",params={"select":"id,name,host,check_type,interval_seconds,enabled,current_status,current_latency_ms,last_checked_at","order":"name.asc"})
+    since=(datetime.now(timezone.utc)-timedelta(hours=24)).isoformat()
+    results=await sb_request("GET","ping_results",params={"select":"device_id,success","checked_at":f"gte.{since}","limit":"10000"})
+    incidents=await sb_request("GET","incidents",params={"select":"device_id,status","status":"in.(open,acknowledged)","limit":"1000"})
+    grouped:dict[str,list[bool]]={}
+    for row in results or []: grouped.setdefault(row["device_id"],[]).append(bool(row["success"]))
+    active={r["device_id"] for r in incidents or []}
+    return [{"id":d["id"],"name":d["name"],"kind":d.get("check_type") or "ping","target":d["host"],"interval":d.get("interval_seconds") or INTERVAL,"enabled":d["enabled"],"status":"down" if d["id"] in active else d.get("current_status","unknown"),"last_ms":d.get("current_latency_ms"),"last_seen":d.get("last_checked_at"),"uptime_24h":round(100*sum(grouped.get(d["id"],[]))/len(grouped[d["id"]]),2) if grouped.get(d["id"]) else None} for d in devices or []]
+
+@app.post("/api/endpoints",status_code=201)
+async def add_endpoint(endpoint:EndpointIn,_=Depends(authorize)):
+    kind=endpoint.kind.lower().strip(); target=endpoint.target.strip()
+    if kind not in {"http","tcp","dns","ping"}: raise HTTPException(400,detail="kind must be http, tcp, dns or ping")
+    try:
+        if kind=="http":
+            parsed=urlparse(target)
+            if parsed.scheme not in {"http","https"} or not parsed.hostname: raise ValueError("HTTP target must be a valid http:// or https:// URL.")
+            validate_public_target(parsed.hostname)
+        elif kind=="tcp":
+            if target.count(":")!=1: raise ValueError("TCP target must be hostname:port.")
+            host,port=target.rsplit(":",1)
+            if not 1<=int(port)<=65535: raise ValueError("TCP port must be between 1 and 65535.")
+            validate_public_target(host)
+        else: validate_public_target(target)
+    except (ValueError,TypeError) as exc: raise HTTPException(400,detail=str(exc)) from exc
+    rows=await sb_request("POST","devices",body={"name":endpoint.name.strip(),"host":target,"target_type":"public","check_type":kind,"interval_seconds":endpoint.interval,"enabled":True})
+    return {"id":rows[0]["id"] if rows else None}
+
+@app.delete("/api/endpoints/{endpoint_id}")
+async def delete_endpoint(endpoint_id:str,_=Depends(authorize)):
+    await sb_request("DELETE","devices",params={"id":f"eq.{endpoint_id}"})
+    return {"deleted":endpoint_id}
+
+@app.get("/api/endpoints/{endpoint_id}/history")
+async def endpoint_history(endpoint_id:str,limit:int=60,_=Depends(authorize)):
+    limit=max(1,min(500,limit))
+    rows=await sb_request("GET","ping_results",params={"select":"checked_at,success,latency_ms,error","device_id":f"eq.{endpoint_id}","order":"checked_at.desc","limit":str(limit)})
+    return [{"ts":datetime.fromisoformat(r["checked_at"].replace("Z","+00:00")).timestamp(),"ok":r["success"],"ms":r.get("latency_ms"),"error":r.get("error")} for r in reversed(rows or [])]
+
+@app.get("/api/incidents")
+async def list_incidents(_=Depends(authorize)):
+    rows=await sb_request("GET","incidents",params={"select":"id,device_id,title,started_at,resolved_at,status,acknowledged_at","order":"started_at.desc","limit":"50"})
+    output=[]
+    for row in rows or []:
+        d=await sb_request("GET","devices",params={"select":"name","id":f"eq.{row['device_id']}","limit":"1"})
+        output.append({**row,"name":d[0]["name"] if d else "Unknown device","started":datetime.fromisoformat(row["started_at"].replace("Z","+00:00")).timestamp(),"ended":datetime.fromisoformat(row["resolved_at"].replace("Z","+00:00")).timestamp() if row.get("resolved_at") else None,"acked":bool(row.get("acknowledged_at"))})
+    return output
+
+@app.post("/api/incidents/{incident_id}/ack")
+async def acknowledge_incident(incident_id:str,_=Depends(authorize)):
+    now=datetime.now(timezone.utc).isoformat()
+    rows=await sb_request("PATCH","incidents",params={"id":f"eq.{incident_id}","status":"eq.open"},body={"status":"acknowledged","acknowledged_at":now})
+    if not rows: raise HTTPException(404,detail="Open incident not found.")
+    return {"acked":incident_id}
+
+@app.get("/api/report.csv")
+async def availability_report(_=Depends(authorize)):
+    since=(datetime.now(timezone.utc)-timedelta(hours=24)).isoformat()
+    rows=await sb_request("GET","ping_results",params={"select":"device_id,checked_at,success,latency_ms,packet_loss,error","checked_at":f"gte.{since}","order":"checked_at.asc","limit":"10000"})
+    ids=list({r["device_id"] for r in rows or []}); names={}
+    for did in ids:
+        d=await sb_request("GET","devices",params={"select":"name,host,check_type","id":f"eq.{did}","limit":"1"})
+        if d: names[did]=d[0]
+    stream=StringIO(); writer=csv.writer(stream)
+    writer.writerow(["checked_at","device","target","protocol","success","latency_ms","packet_loss_percent","error"])
+    for r in rows or []:
+        d=names.get(r["device_id"],{})
+        writer.writerow([r["checked_at"],d.get("name",r["device_id"]),d.get("host",""),d.get("check_type","ping"),r["success"],r.get("latency_ms"),r.get("packet_loss"),r.get("error") or ""])
+    from fastapi.responses import Response
+    return Response(stream.getvalue(),media_type="text/csv",headers={"Content-Disposition":'attachment; filename="netpulse-availability-24h.csv"'})
+
+@app.post("/api/agent-health")
+async def agent_health(metrics:AgentHealth,authorization:str|None=Header(default=None)):
+    await authorize_agent(metrics.agent_id,authorization)
+    captured=(metrics.captured_at or datetime.now(timezone.utc)).isoformat()
+    await sb_request("PATCH","monitoring_agents",params={"id":f"eq.{metrics.agent_id}"},body={"status":"online","last_seen_at":captured,"hostname":metrics.hostname,"platform":metrics.platform,"cpu_percent":metrics.cpu_percent,"memory_percent":metrics.memory_percent,"disk_percent":metrics.disk_percent,"network_sent_bytes":metrics.network_sent_bytes,"network_recv_bytes":metrics.network_recv_bytes,"health_updated_at":captured})
+    return {"accepted":True,"captured_at":captured}
 
 if __name__ == "__main__":
     import uvicorn

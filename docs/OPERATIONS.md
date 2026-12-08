@@ -58,3 +58,24 @@ Enable Supabase point-in-time recovery/backups according to the selected plan. E
 - [ ] Webhook delivery tested
 - [ ] Backup/restore rehearsal completed
 - [ ] Rollback commit/deployment identified
+
+
+## NetPulse Lite PDF feature operations
+
+### ntfy phone alerts
+1. Install the ntfy app and subscribe to a private topic.
+2. Set `NTFY_TOPIC` on the Render worker and redeploy.
+3. Trigger a controlled incident and recovery; verify both notifications.
+4. Keep the topic name private. Do not put it in browser variables or public docs.
+
+### Local-agent host health
+1. Apply migration 008.
+2. Upgrade agent dependencies with `pip install -r requirements.txt`.
+3. Start the agent on the host whose CPU, memory, disk and network counters you want to observe.
+4. Confirm the Agents page shows host metrics and a recent heartbeat. Metrics describe the agent host, not each monitored target.
+
+### API compatibility
+The PDF-style management API is protected by `X-Worker-Token`. Never put `WORKER_TOKEN` in frontend code. Use the authenticated Supabase dashboard for normal operator workflows. FastAPI's `/docs` is available for API exploration.
+
+### Offline dashboard
+Recharts is bundled with the Next.js build, so charts do not depend on a runtime CDN. Live inventory/history still requires the configured Supabase backend.
