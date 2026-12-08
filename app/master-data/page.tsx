@@ -90,7 +90,7 @@ export default function MasterDataPage(){
    if(f.kind==="json"){try{payload[f.key]=JSON.parse(String(raw));}catch{setError(f.label+" must be valid JSON.");setBusy(false);return;}}
    else payload[f.key]=f.kind==="number"?Number(raw):raw;
   }
-  const {data:{user}}=await sb.auth.getUser();if(["check_profiles","alert_policies","notification_channels","metric_catalog","saved_dashboards"].includes(config.table))payload.created_by=user?.id;
+  const {data:{user}}=await sb.auth.getUser();if(["check_profiles","alert_policies","notification_channels","saved_dashboards"].includes(config.table))payload.created_by=user?.id;
   const query=editing?sb.from(config.table).update(payload).eq("id",editing):sb.from(config.table).insert(payload);
   const {error:writeError}=await query;if(writeError){setError(writeError.message);setBusy(false);return;}
   setNotice(editing?"Record updated.":"Record created.");setDraft({...defaults[active]});setEditing(null);await load();
