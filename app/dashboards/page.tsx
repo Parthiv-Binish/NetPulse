@@ -23,7 +23,7 @@ export default function DashboardsPage(){
   const {data:member}=await sb.from("organization_members").select("role").eq("user_id",user.id).maybeSingle();
   if(!member){setError("This account is not a workspace member. Open Master data to complete first-owner bootstrap if this is the oldest confirmed Auth account.");setBusy(false);return;}
   setRole(member.role);
-  const [d,p,i,dev,dep,metric,sample,ping]=await Promise.all([
+  const [d,p,i,dep,metric,sample,ping]=await Promise.all([
    sb.from("saved_dashboards").select("*").order("is_default",{ascending:false}).order("name"),
    sb.from("devices").select("id,name,host,current_status,current_latency_ms,current_packet_loss,environment,criticality").order("name"),
    sb.from("incidents").select("id,device_id,title,severity,status,started_at,resolved_at").order("started_at",{ascending:false}).limit(100),
@@ -33,7 +33,7 @@ export default function DashboardsPage(){
    sb.from("metric_samples").select("metric_id,device_id,value,sampled_at").order("sampled_at",{ascending:false}).limit(1000),
    sb.from("ping_results").select("device_id,checked_at,latency_ms,success,packet_loss").order("checked_at",{ascending:false}).limit(1000)
   ]);
-  const failed=[d,p,i,dev,dep,metric,sample,ping].find(x=>x.error);
+  const failed=[d,p,i,dep,metric,sample,ping].find(x=>x.error);
   if(failed){setError(failed.error!.message);setBusy(false);return;}
   setDashboards(d.data||[]);setDevices(p.data||[]);setIncidents(i.data||[]);setDependencies(dep.data||[]);setMetrics(metric.data||[]);setSamples(sample.data||[]);setChecks(ping.data||[]);
   const chosen=(d.data||[]).find(x=>x.is_default)||d.data?.[0];
