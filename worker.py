@@ -36,7 +36,7 @@ ATTEMPTS = max(1, min(5, int(os.getenv("PING_ATTEMPTS", "3"))))
 TIMEOUT = max(1, min(5, int(os.getenv("PING_TIMEOUT_SECONDS", "2"))))
 PORT = int(os.getenv("PORT", "10000"))
 scheduler_task: asyncio.Task | None = None
-last_scheduler_run: str | None = None
+last_scheduler_run: str | None = None\nlast_retention_cleanup: datetime | None = None
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
@@ -444,6 +444,14 @@ async def refresh_workspace_probe_settings() -> None:
         ATTEMPTS = max(1, min(5, int(rows[0].get("ping_attempts") or 3)))
         TIMEOUT = max(1, min(5, int(rows[0].get("ping_timeout_seconds") or 2)))
 
+
+async def prune_expired_history() -> None:
+    """Enforce the workspace retention setting for high-volume time-series tables."""
+    settings = await sb_request("GET", "organization_settings", params={"select": "history_retention_days", "order": "created_at.asc", "limit": "1"})
+    days = max(1, min(3650, int((settings or [{}])[0].get("history_retention_days") or 30)))
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+    await sb_request("DELETE", "ping_results", params={"checked_at": f"lt.{cutoff}"})
+    await sb_request("DELETE", "metric_samples", params={"sampled_at": f"lt.{cutoff}"})
 
 async def check_due_devices():
     global last_scheduler_run
