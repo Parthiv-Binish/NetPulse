@@ -51,7 +51,8 @@ const masters:Master[]=[
  ]}
 ];
 const defaults:Record<string,Record<string,unknown>>={
- groups:{name:"",parent_id:"",description:"",owner_team:""},tags:{name:"",color:"slate",description:""},\n tagAssignments:{device_id:"",tag_id:""},
+ groups:{name:"",parent_id:"",description:"",owner_team:""},tags:{name:"",color:"slate",description:""},
+ tagAssignments:{device_id:"",tag_id:""},
  profiles:{name:"",protocol:"http",description:"",interval_seconds:60,timeout_seconds:5,failure_threshold:3,recovery_threshold:1,request_method:"GET",expected_status_min:"",expected_status_max:"",dns_record_type:"A",enabled:true},
  policies:{name:"",description:"",severity:"critical",failure_threshold:3,recovery_threshold:1,evaluation_window_seconds:300,repeat_interval_seconds:1800,applies_to_environment:"",enabled:true},
  channels:{name:"",provider:"ntfy",destination:"",secret_env_key:"",description:"",enabled:false},
@@ -86,7 +87,9 @@ export default function MasterDataPage(){
  const visible=useMemo(()=> (rows[active]||[]).filter(row=>JSON.stringify(row).toLowerCase().includes(search.toLowerCase())),[rows,active,search]);
  const fields=config.fields.map(f=>{
   if(config.key==="dependencies"&&(f.key==="service_device_id"||f.key==="dependency_device_id"))return {...f,options:devices.map(d=>({label:d.name+" · "+d.host,value:d.id}))};
-  if(config.key==="groups"&&f.key==="parent_id")return {...f,options:(rows.groups||[]).filter(r=>r.id!==editing).map(r=>({label:r.name,value:r.id}))};\n  if(config.key==="tagAssignments"&&f.key==="device_id")return {...f,options:devices.map(d=>({label:d.name+" · "+d.host,value:d.id}))};\n  if(config.key==="tagAssignments"&&f.key==="tag_id")return {...f,options:(rows.tags||[]).map(r=>({label:r.name,value:r.id}))};
+  if(config.key==="groups"&&f.key==="parent_id")return {...f,options:(rows.groups||[]).filter(r=>r.id!==editing).map(r=>({label:r.name,value:r.id}))};
+  if(config.key==="tagAssignments"&&f.key==="device_id")return {...f,options:devices.map(d=>({label:d.name+" · "+d.host,value:d.id}))};
+  if(config.key==="tagAssignments"&&f.key==="tag_id")return {...f,options:(rows.tags||[]).map(r=>({label:r.name,value:r.id}))};
   if(config.key==="panels"&&f.key==="dashboard_id")return {...f,options:(rows.dashboards||[]).map(r=>({label:r.name,value:r.id}))};
   if(config.key==="alertRoutes"&&f.key==="policy_id")return {...f,options:(rows.policies||[]).map(r=>({label:r.name,value:r.id}))};
   if(config.key==="alertRoutes"&&f.key==="channel_id")return {...f,options:(rows.channels||[]).map(r=>({label:r.name+" · "+r.provider,value:r.id}))};
@@ -99,7 +102,8 @@ export default function MasterDataPage(){
    if(f.kind==="json"){try{payload[f.key]=JSON.parse(String(raw));}catch{setError(f.label+" must be valid JSON.");setBusy(false);return;}}
    else payload[f.key]=f.kind==="number"?Number(raw):raw;
   }
-  const {data:{user}}=await sb.auth.getUser();if(["check_profiles","alert_policies","notification_channels","saved_dashboards"].includes(config.table))payload.created_by=user?.id;\n  if(config.table==="device_tag_assignments")payload.assigned_by=user?.id;
+  const {data:{user}}=await sb.auth.getUser();if(["check_profiles","alert_policies","notification_channels","saved_dashboards"].includes(config.table))payload.created_by=user?.id;
+  if(config.table==="device_tag_assignments")payload.assigned_by=user?.id;
   const query=editing?sb.from(config.table).update(payload).eq("id",editing):sb.from(config.table).insert(payload);
   const {error:writeError}=await query;if(writeError){setError(writeError.message);setBusy(false);return;}
   setNotice(editing?"Record updated.":"Record created.");setDraft({...defaults[active]});setEditing(null);await load();
