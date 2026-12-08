@@ -167,11 +167,9 @@ export default function Home() {
         const mapped: Device = { id: data.id, name: data.name, host: data.host, target_type: data.target_type, check_type: data.check_type || newDevice.check_type, location_id: data.location_id, enabled: data.enabled, interval_seconds: data.interval_seconds, category: data.category || "Other", agent_id: data.agent_id, group_id:data.group_id || "", check_profile_id:data.check_profile_id || "", environment:data.environment || "production", criticality:data.criticality || "medium", owner_team:data.owner_team || "", description:data.description || "", status: data.current_status || "unknown", latency_ms: data.current_latency_ms, packet_loss: data.current_packet_loss ?? 100, last_checked_at: data.last_checked_at };
         setDevices(prev => editingDeviceId ? prev.map(d => d.id === editingDeviceId ? mapped : d) : [...prev, mapped]);
       }
-    } else {
-      setDevices(prev => [...prev, { ...newDevice, id: `demo-${Date.now()}`, name: newDevice.name.trim(), host, enabled: true, status: "unknown", latency_ms: null, packet_loss: 100, last_checked_at: null }]);
     }
     setNewDevice({ name: "", host: "", target_type: "public", check_type: "ping", location_id: locations[0]?.id || "", category: "", interval_seconds: orgSettings.default_interval_seconds, group_id: "", check_profile_id: "", environment: "production", criticality: "medium", owner_team: "", description: "" });
-    setShowAdd(false); setLoading(false); setToast(sb ? (editingDeviceId ? "Device updated." : "Device saved. Waiting for its first check.") : "Demo device added locally; connect Supabase to persist it."); setEditingDeviceId(null);
+    setShowAdd(false); setLoading(false); setToast(editingDeviceId ? "Device updated." : "Device saved. Waiting for its first check."); setEditingDeviceId(null);
   }
 
   function editDevice(device: Device) {
@@ -189,11 +187,9 @@ export default function Home() {
       const { data, error } = await sb.from("locations").insert({ name: newLocation.name.trim(), location_type: newLocation.type, parent_id: newLocation.parent_id || null }).select("id,name,location_type,parent_id").single();
       if (error) { setToast(error.message); return; }
       if (data) setLocations(prev => [...prev, { id: data.id, name: data.name, type: data.location_type, parent_id: data.parent_id }]);
-    } else {
-      setLocations(prev => [...prev, { id: `loc-${Date.now()}`, name: newLocation.name.trim(), type: newLocation.type, parent_id: newLocation.parent_id || null }]);
     }
     setShowLocation(false); setNewLocation({ name: "", type: "other", parent_id: "" });
-    setToast(sb ? "Location created." : "Demo location created locally; connect Supabase to persist it.");
+    setToast("Location created.");
   }
 
   async function saveSettings(e: React.FormEvent) {
