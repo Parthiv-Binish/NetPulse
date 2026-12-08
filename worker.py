@@ -38,6 +38,7 @@ PORT = int(os.getenv("PORT", "10000"))
 scheduler_task: asyncio.Task | None = None
 last_scheduler_run: str | None = None
 last_retention_cleanup: datetime | None = None
+last_repeat_alert_check: datetime | None = None
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
@@ -484,7 +485,7 @@ async def prune_expired_history() -> None:
     await sb_request("DELETE", "metric_samples", params={"sampled_at": f"lt.{cutoff}"})
 
 async def check_due_devices():
-    global last_scheduler_run, last_retention_cleanup
+    global last_scheduler_run, last_retention_cleanup, last_repeat_alert_check
     while True:
         try:
             await refresh_workspace_probe_settings()
@@ -492,7 +493,9 @@ async def check_due_devices():
                 await prune_expired_history()
                 last_retention_cleanup = datetime.now(timezone.utc)
             await process_public_jobs()
-            await process_repeat_alerts()
+            if last_repeat_alert_check is None or (datetime.now(timezone.utc) - last_repeat_alert_check).total_seconds() >= 30:
+                await process_repeat_alerts()
+                last_repeat_alert_check = datetime.now(timezone.utc)
             rows = await sb_request("GET", "devices", params={"select": "id,host,check_type,check_profile_id,enabled,target_type,interval_seconds,last_checked_at", "enabled": "eq.true", "target_type": "eq.public"})
             now = datetime.now(timezone.utc)
             for device in rows or []:
