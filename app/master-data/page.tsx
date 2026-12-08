@@ -55,7 +55,8 @@ const masters:Master[]=[
  ]}
 ];
 const defaults:Record<string,Record<string,unknown>>={
- members:{user_id:"",role:"viewer"},\n groups:{name:"",parent_id:"",description:"",owner_team:""},tags:{name:"",color:"slate",description:""},
+ members:{user_id:"",role:"viewer"},
+ groups:{name:"",parent_id:"",description:"",owner_team:""},tags:{name:"",color:"slate",description:""},
  tagAssignments:{device_id:"",tag_id:""},
  profiles:{name:"",protocol:"http",description:"",interval_seconds:60,timeout_seconds:5,failure_threshold:3,recovery_threshold:1,request_method:"GET",expected_status_min:"",expected_status_max:"",dns_record_type:"A",enabled:true},
  policies:{name:"",description:"",severity:"critical",failure_threshold:3,recovery_threshold:1,evaluation_window_seconds:300,repeat_interval_seconds:1800,applies_to_environment:"",enabled:true},
