@@ -77,5 +77,6 @@ Apply in order:
 - 013_restrict_workspace_bootstrap_owner.sql
 - 014_alert_policy_incident_routing.sql
 - 015_incident_notification_cadence.sql
+- 016_incident_membership_audit_integrity.sql
 
-Migration 009 is additive and does not delete existing monitoring data. Migration 010 splits RLS read/write policies and indexes foreign keys. Migration 011 enables one-time bootstrap and audit triggers. Migration 012 requires an environment-variable secret reference for enabled channels and extends audit coverage. Migration 013 restricts first-admin bootstrap to the oldest confirmed Auth account. Migration 014 links incidents to alert policies and adds stable IDs for policy-channel routes. Migration 015 persists reminder timestamps for repeat notifications.
+Migration 009 is additive and does not delete existing monitoring data. Migration 010 splits RLS read/write policies and indexes foreign keys. Migration 011 enables one-time bootstrap and audit triggers. Migration 012 requires an environment-variable secret reference for enabled channels and extends audit coverage. Migration 013 restricts first-admin bootstrap to the oldest confirmed Auth account. Migration 014 links incidents to alert policies and adds stable IDs for policy-channel routes. Migration 015 persists reminder timestamps for repeat notifications. Migration 016 adds incident and membership audit coverage and enforces one default dashboard.
